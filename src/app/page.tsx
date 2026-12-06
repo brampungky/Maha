@@ -4,13 +4,14 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   ShoppingCart, Search, Package, Trash2, Plus, Upload, 
   Download, LogOut, Home, BarChart3, Users, X,
-  Printer, Send, Mail, Banknote, Smartphone, Settings
+  Printer, Send, Mail, Banknote, Smartphone, Settings, Camera
 } from 'lucide-react';
 // @ts-ignore
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
+import Barcode128ScannerModal from './Barcode128ScannerModal';
 
-const CATEGORIES = ['Apparel', 'Swimwear', 'Accessories', 'Bags', 'Consignment', 'Other'];
+const CATEGORIES = ['Bikini', 'Clothing', 'Accessories', 'Bags', 'Consignment', 'Other'];
 
 function formatDateWithOrdinal(dateInput: any) {
   if (!dateInput) return '';
@@ -184,6 +185,28 @@ export default function POSMahaManagement() {
       setOutletsList(data);
     }
   };
+
+  const [inventoryMode, setInventoryMode] = useState<'product' | 'stock'>('product');
+  const [manualSku, setManualSku] = useState("");
+  const [manualName, setManualName] = useState("");
+  const [manualCategory, setManualCategory] = useState(CATEGORIES[0]);
+  const [manualPart, setManualPart] = useState("");
+  const [manualColor, setManualColor] = useState("");
+  const [manualSize, setManualSize] = useState("");
+  const [manualPrice, setManualPrice] = useState<string>("");
+  const [manualStock, setManualStock] = useState<string>("");
+
+  const [manualOutlet, setManualOutlet] = useState<string>(
+    selectedOutlet && selectedOutlet !== "ALL"
+      ? selectedOutlet
+      : currentUser?.outlet_name || currentUser?.outlet || "Maha Lembongan"
+  );
+
+  useEffect(() => {
+    if (selectedOutlet && selectedOutlet !== "ALL") {
+      setManualOutlet(selectedOutlet);
+    }
+  }, [selectedOutlet]);
 
   const handleAddNewOutlet = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -398,6 +421,160 @@ export default function POSMahaManagement() {
     }
   };
 
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [scannerTarget, setScannerTarget] = useState<"inventory" | "pos">("inventory");
+
+  const getItemUnitPrice = (item: any) =>
+    Math.max(0, Number(item.Price ?? item.price ?? 0) || 0);
+
+  const getItemDiscountType = (item: any): "rp" | "percent" =>
+    item?.discountType === "rp" ? "rp" : "percent";
+
+  const getItemDiscountValue = (item: any) => {
+    if (item?.discountValue === undefined || item?.discountValue === null) return 0;
+    return item.discountValue;
+  };
+
+  const getItemSku = (item: any): string =>
+  (item?.sku ?? item?.SKU ?? item?.kode_sku ?? "-").toString().trim() || "-";
+
+  // Nominal potongan Rupiah per pcs
+  const getItemDiscountAmountPerUnit = (item: any): number => {
+    const unitPrice = getItemUnitPrice(item);
+    const type = getItemDiscountType(item);
+    const val = Number(item?.discountValue ?? 0) || 0;
+
+    if (type === "percent") {
+      const clampedPercent = Math.min(100, Math.max(0, val));
+      return Math.round((unitPrice * clampedPercent) / 100);
+    }
+
+    return Math.min(unitPrice, Math.round(val));
+  };
+
+  const getItemFinalUnitPrice = (item: any): number =>
+    Math.max(0, getItemUnitPrice(item) - getItemDiscountAmountPerUnit(item));
+
+  const getItemSubtotal = (item: any): number => {
+    const qty = Math.max(1, parseInt(item?.qty ?? 1, 10) || 1);
+    return getItemFinalUnitPrice(item) * qty;
+  };
+
+  const cartGrandTotal = useMemo(() => {
+    return cart.reduce((sum, item) => sum + getItemSubtotal(item), 0);
+  }, [cart]);
+
+  const getItemSize = (item: any): string =>
+    (
+      item?.Size ??
+      item?.size ??
+      item?.Ukuran ??
+      item?.ukuran ??
+      ""
+    )
+      .toString()
+      .trim();
+
+  const getItemPart = (item: any): string =>
+    (
+      item?.Part ??
+      item?.part ??
+      item?.Category ??
+      item?.category ??
+      ""
+    )
+      .toString()
+      .trim();
+
+  const handleChangeDiscountType = (skuCode: string, nextType: "rp" | "percent") => {
+    setCart((prevCart) =>
+      prevCart.map((item) => {
+        const sameSku =
+          (item.sku || "").toString().trim().toLowerCase() ===
+          skuCode.trim().toLowerCase();
+        if (!sameSku) return item;
+
+        const currentVal = getItemDiscountValue(item);
+        const maxVal = nextType === "percent" ? 100 : getItemUnitPrice(item);
+
+        return {
+          ...item,
+          discountType: nextType,
+          discountValue: Math.min(currentVal, maxVal),
+        };
+      })
+    );
+  };
+
+  const handleChangeDiscountValue = (skuCode: string, rawVal: string) => {
+    setCart((prevCart) =>
+      prevCart.map((item) => {
+        const sameSku =
+          (item.sku || "").toString().trim().toLowerCase() ===
+          skuCode.trim().toLowerCase();
+        if (!sameSku) return item;
+
+        const type = getItemDiscountType(item);
+
+        // Izinkan karakter sementara saat mengetik tanda minus atau mengosongkan input
+        if (rawVal === "" || rawVal === "-") {
+          return {
+            ...item,
+            discountValue: type === "percent" && rawVal === "-" ? "" : rawVal,
+          };
+        }
+
+        const parsed = parseFloat(rawVal);
+        if (Number.isNaN(parsed)) {
+          return { ...item, discountValue: 0 };
+        }
+
+        if (type === "percent") {
+          const clampedPercent = Math.min(100, Math.max(0, Number(parsed.toFixed(2))));
+          return {
+            ...item,
+            discountValue: clampedPercent,
+          };
+        }
+
+        const maxRp = getItemUnitPrice(item);
+        if (parsed > maxRp) {
+          return {
+            ...item,
+            discountValue: maxRp,
+          };
+        }
+
+        // Simpan rawVal jika sedang mengetik desimal/minus agar tampilan input tidak meloncat
+        return {
+          ...item,
+          discountValue: rawVal,
+        };
+      })
+    );
+  };
+
+  const handleUpdateItemDiscount = (skuCode: string, rawDiscount: string) => {
+    const numericDiscount = Math.max(0, parseInt(rawDiscount, 10) || 0);
+
+    setCart((prevCart) =>
+      prevCart.map((item) => {
+        const sameSku =
+          (item.sku || "").toString().trim().toLowerCase() ===
+          skuCode.trim().toLowerCase();
+        if (!sameSku) return item;
+
+        const maxAllowed = getItemUnitPrice(item);
+        const safeDiscount = Math.min(numericDiscount, maxAllowed);
+
+        return {
+          ...item,
+          discount: safeDiscount,
+        };
+      })
+    );
+  };
+
   useEffect(() => {
     fetchProductsFromSupabase();
   }, []);  
@@ -423,6 +600,114 @@ export default function POSMahaManagement() {
       // Jika cabang baru belum memiliki pengaturan
       setShopDetails({ logo: '', address: '', phone: '', ig: '' });
     }
+  };
+
+  const findProductBySku = (skuInput: string, outletName?: string) => {
+    const cleanSku = skuInput.trim().toLowerCase();
+    if (!cleanSku) return null;
+
+    const cleanOutlet = (outletName || "").trim().toLowerCase();
+
+    return (
+      products.find((p) => {
+        const skuMatch = (p.sku || "").toString().trim().toLowerCase() === cleanSku;
+        if (!skuMatch) return false;
+
+        if (cleanOutlet && cleanOutlet !== "all") {
+          return (p.outlet_name || "").toString().trim().toLowerCase() === cleanOutlet;
+        }
+        return true;
+      }) || null
+    );
+  };
+
+  const handlePosBarcodeScan = (scannedCode: string) => {
+    const cleanSku = scannedCode.trim();
+    if (!cleanSku) return;
+
+    const activePosOutlet =
+      selectedOutlet && selectedOutlet !== "ALL"
+        ? selectedOutlet
+        : currentUser?.outlet_name || currentUser?.outlet || "";
+
+    const matchedProduct = findProductBySku(cleanSku, activePosOutlet);
+
+    if (!matchedProduct) {
+      alert(
+        `SKU "${cleanSku}" tidak ditemukan${
+          activePosOutlet ? ` di cabang ${activePosOutlet}` : ""
+        }.`
+      );
+      return;
+    }
+
+    const availableStock = parseInt(matchedProduct.Total ?? matchedProduct.stock ?? 0, 10);
+    if (availableStock <= 0) {
+      alert(`Stok SKU "${matchedProduct.sku}" (${matchedProduct.Item || matchedProduct.name || "-"}) habis!`);
+      return;
+    }
+
+    const numericPrice = Number(matchedProduct.Price ?? matchedProduct.price ?? 0) || 0;
+    const itemName = matchedProduct.Item || matchedProduct.name || matchedProduct.sku;
+    const normalizedSku = (matchedProduct.sku || cleanSku).toString().trim();
+    const partVal = matchedProduct.Part ?? matchedProduct.part ?? "";
+    const sizeVal = (
+      matchedProduct.Size ??
+      matchedProduct.size ??
+      matchedProduct.selectedSize ??
+      matchedProduct.Ukuran ??
+      matchedProduct.ukuran ??
+      ""
+    )
+      .toString()
+      .trim();
+    const colorVal = matchedProduct.Color ?? matchedProduct.color ?? "";
+
+    setCart((prevCart) => {
+      const existingIndex = prevCart.findIndex(
+        (item) =>
+          (item.sku || "").toString().trim().toLowerCase() === normalizedSku.toLowerCase()
+      );
+
+      if (existingIndex > -1) {
+        const currentQty = parseInt(prevCart[existingIndex].qty || 1, 10);
+        if (currentQty + 1 > availableStock) {
+          alert(`Stok SKU "${normalizedSku}" maksimal hanya ${availableStock} pcs!`);
+          return prevCart;
+        }
+        const updated = [...prevCart];
+        updated[existingIndex] = {
+          ...updated[existingIndex],
+          qty: currentQty + 1,
+        };
+        return updated;
+      }
+
+      return [
+        ...prevCart,
+        {
+          ...matchedProduct,
+          id: matchedProduct.id,
+          sku: normalizedSku,
+          Item: itemName,
+          name: itemName,
+          Price: numericPrice,
+          price: numericPrice,
+          Part: partVal,
+          part: partVal,
+          size: sizeVal,
+          Size: sizeVal,
+          selectedSize: sizeVal,
+          Color: colorVal,
+          color: colorVal,
+          discount: 0,
+          Total: availableStock,
+          qty: 1,
+          discountType: "percent" as "rp" | "percent",
+          discountValue: 0,
+        },
+      ];
+    });
   };
 
   // Jalankan ulang setiap kali pilihan cabang berubah
@@ -515,21 +800,26 @@ export default function POSMahaManagement() {
 
         <div style="margin-top:6px;">
           ${transaction.items.map((it: any) => {
+            const formatText = (txt: string) => {
+              if (!txt) return "";
+              return txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase();
+            };
             const itemName = it.Item || it.name || "Produk";
-            const part = it.part || "";
-            const color = it.color || "";
+            const sku = String(it?.sku || it?.SKU || it?.kode_sku || it?.barcode || "").trim();
+            const part = formatText(it.part || "");
+            const color = formatText(it.color || "");
             const size = String(it.selectedSize || it.size || "").toUpperCase();
-            const lineTotal = (Number(it.discountedPrice || it.price) * it.qty);
+            const lineTotal = Number(it.discountedPrice ?? it.price ?? 0) * Number(it.qty || 1);
+
             return `
-              <div style="display:flex;justify-content:space-between;margin-bottom:3px;">
-                <div style="flex:1;min-width:0;">
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                <div style="flex:1;min-width:0;line-height:1.25;">
+                  ${sku ? `<span style="font-size:8px;margin-right:4px;">${sku}</span>` : ""}
                   <strong style="font-weight:900;">${itemName}</strong>
-                  <div style="font-size:10px;color:#374151;">
-                    ${part} ${color} (${size})
-                  </div>
-                  <div style="font-size:9px;color:#6b7280;">x${it.qty}</div>
+                  <span> ${part} ${color} (${size})</span>
+                  <span style="margin-left:4px;color:#6b7280;">x${it.qty}</span>
                 </div>
-                <div style="font-weight:900;">${Number(lineTotal).toLocaleString()}</div>
+                <div style="font-weight:900;margin-left:6px;">${lineTotal.toLocaleString()}</div>
               </div>
             `;
           }).join("")}
@@ -863,6 +1153,30 @@ MAHA THE LABEL
       activeOutlet = "Maha Lembongan";
     }
 
+    const itemsWithSku = cart.map((item: any) => {
+      const matchedProduct = products.find((p: any) =>
+        (p.Item || "").trim() === (item.Item || item.name || "").trim() &&
+        (p.Part || "").trim() === (item.Part || item.part || "").trim() &&
+        (p.Color || "").trim() === (item.Color || item.color || "").trim() &&
+        (p.Size || "").trim().toUpperCase() === (item.selectedSize || item.Size || "").trim().toUpperCase()
+      );
+
+      const resolvedSku = String(
+        item?.sku ||
+          item?.SKU ||
+          item?.kode_sku ||
+          matchedProduct?.sku ||
+          matchedProduct?.SKU ||
+          matchedProduct?.kode_sku ||
+          ""
+      ).trim();
+
+      return {
+        ...item,
+        sku: resolvedSku,
+      };
+    });
+
     const newTransaction = {
       id: `${Date.now()}`,
       date: getFormattedDate(),
@@ -870,7 +1184,7 @@ MAHA THE LABEL
       staff: currentUser?.name || '-',
       shift: (new Date().getHours() * 60 + new Date().getMinutes()) <= 915 ? "Morning" : "Evening",
       customer: { ...customer },
-      items: [...cart],
+      items: itemsWithSku,
       subtotal: subtotalGross,
       discount: grandTotalDiscount,
       total: totalFinal,
@@ -926,51 +1240,147 @@ MAHA THE LABEL
     setPaymentMethod('Cashless');
   };
   
-  const handleAddManual = async (e: any) => {
-    e.preventDefault();
-    const formData = new FormData(e.target);
+  const targetManualOutlet = useMemo(() => {
+    if (selectedOutlet && selectedOutlet !== "ALL") {
+      return selectedOutlet;
+    }
+    return manualOutlet || "";
+  }, [selectedOutlet, manualOutlet]);
 
-    const newItemName = (formData.get("name") || "").toString().trim();
-    const newItemPart = (formData.get("part") || "").toString().trim();
-    const newItemColor = (formData.get("color") || "").toString().trim();
-    const newItemSize = (formData.get("size") || "").toString().trim().toUpperCase();
-    const newItemCategory = (formData.get("category") || "").toString().trim();
-    const newItemPrice = parseInt(formData.get("price") as string) || 0;
-    const newItemStock = parseInt(formData.get("stock") as string) || 0;
-    const newItemSku = (formData.get("sku") || "").toString().trim();
+  const matchedManualProduct = useMemo(() => {
+    const cleanSku = manualSku.trim().toLowerCase();
+    const cleanOutlet = targetManualOutlet.trim().toLowerCase();
+    if (!cleanSku || !cleanOutlet) return null;
 
-    // Cek berdasarkan SKU atau kombinasi spesifikasi produk
-    const existingProduct = products.find(p => 
-      (p.sku || "").trim().toLowerCase() === newItemSku.toLowerCase() ||
-      (
-        (p.Item || "").trim().toLowerCase() === newItemName.toLowerCase() &&
-        (p.Part || "").trim().toLowerCase() === newItemPart.toLowerCase() &&
-        (p.Color || "").trim().toLowerCase() === newItemColor.toLowerCase() &&
-        (p.Size || "").trim().toLowerCase() === newItemSize.toLowerCase()
-      )
+    return (
+      products.find(
+        (p) =>
+          (p.sku || "").toString().trim().toLowerCase() === cleanSku &&
+          (p.outlet_name || "").toString().trim().toLowerCase() === cleanOutlet
+      ) || null
     );
+  }, [manualSku, products, targetManualOutlet]);
 
-    if (existingProduct) {
-      const newStock = parseInt(existingProduct.Total || 0) + newItemStock;
-      await supabase.from('products').update({ Total: newStock, Price: newItemPrice }).eq('id', existingProduct.id);
-      alert(`Stok berhasil ditambahkan! Total stok sekarang: ${newStock} pcs`);
-    } else {
-      await supabase.from('products').insert([{
-        Item: newItemName,
-        Part: newItemPart,
-        Color: newItemColor,
-        Size: newItemSize,
-        Price: newItemPrice,
-        Total: newItemStock,
-        Category: newItemCategory,
-        sku: newItemSku,
-        outlet_name: selectedOutlet
-      }]);
-      alert("Produk varian baru berhasil ditambahkan!");
+  const handleAddManual = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+
+    const cleanSku = manualSku.trim();
+    const qtyToAdd = parseInt(manualStock, 10) || 0;
+
+    if (!targetManualOutlet) {
+      alert("Silakan pilih cabang tertentu terlebih dahulu!");
+      return;
     }
 
-    fetchProductsFromSupabase();
-    e.target.reset();
+    if (!cleanSku) {
+      alert("SKU wajib diisi!");
+      return;
+    }
+
+    if (qtyToAdd <= 0) {
+      alert("Jumlah stok wajib diisi minimal 1!");
+      return;
+    }
+
+    if (inventoryMode === "stock") {
+      if (!matchedManualProduct) {
+        alert(
+          `SKU "${cleanSku}" tidak ditemukan di cabang ${targetManualOutlet}. Silakan pilih mode "Tambah Produk" untuk mendaftarkan produk baru.`
+        );
+        return;
+      }
+
+      const currentStock = parseInt(matchedManualProduct.Total || 0, 10);
+      const updatedStock = currentStock + qtyToAdd;
+
+      const { error } = await supabase
+        .from("products")
+        .update({ Total: updatedStock })
+        .eq("id", matchedManualProduct.id);
+
+      if (error) {
+        alert("Gagal menambah stok: " + error.message);
+        return;
+      }
+
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === matchedManualProduct.id ? { ...p, Total: updatedStock } : p
+        )
+      );
+
+      alert(`Stok ${cleanSku} di ${targetManualOutlet} berhasil ditambah! Total stok sekarang: ${updatedStock} pcs`);
+      setManualSku("");
+      setManualStock("");
+      return;
+    }
+
+    // Mode: Tambah Produk Baru -> Wajib isi semua isian termasuk SKU
+    const newItemName = manualName.trim();
+    const newItemPart = manualPart.trim();
+    const newItemColor = manualColor.trim();
+    const newItemSize = manualSize.trim().toUpperCase();
+    const priceNum = parseInt(manualPrice, 10);
+
+    if (
+      !cleanSku ||
+      !newItemName ||
+      !manualCategory.trim() ||
+      !newItemPart ||
+      !newItemColor ||
+      !newItemSize ||
+      isNaN(priceNum) ||
+      priceNum <= 0 ||
+      qtyToAdd <= 0
+    ) {
+      alert("Semua kolom wajib diisi lengkap (terutama SKU, rincian produk, harga, dan stok awal)!");
+      return;
+    }
+
+    if (matchedManualProduct) {
+      alert(
+        `SKU "${cleanSku}" sudah terdaftar di cabang ${targetManualOutlet}! Silakan pindah ke mode "Tambah Stok" untuk menambah stoknya.`
+      );
+      return;
+    }
+
+    const newRow = {
+      Item: newItemName,
+      Part: newItemPart,
+      Color: newItemColor,
+      Size: newItemSize,
+      Price: priceNum,
+      Total: qtyToAdd,
+      Category: manualCategory,
+      sku: cleanSku,
+      outlet_name: targetManualOutlet,
+    };
+
+    const { data, error } = await supabase
+      .from("products")
+      .insert([newRow])
+      .select();
+
+    if (error) {
+      alert("Gagal menambahkan produk baru: " + error.message);
+      return;
+    }
+
+    if (data && data.length > 0) {
+      setProducts((prev) => [...prev, data[0]]);
+    } else {
+      fetchProductsFromSupabase();
+    }
+
+    alert(`Produk baru (${cleanSku}) berhasil ditambahkan ke ${targetManualOutlet}!`);
+    setManualSku("");
+    setManualName("");
+    setManualCategory(CATEGORIES[0]);
+    setManualPart("");
+    setManualColor("");
+    setManualSize("");
+    setManualPrice("");
+    setManualStock("");
   };
 
   const resetSystem = () => {
@@ -1070,6 +1480,7 @@ MAHA THE LABEL
         const saleOutletName = sale.outlet || sale.outlet_name || sale.cabang || sale.Outlet || sale.store || "Maha Lembongan";
 
         return safeItems.map((item: any) => {
+          const transactionId = String(sale.id ?? sale.invoice ?? "-").trim() || "-";
           const itemQty = Number(item.qty || 1);
           const unitPrice = Number(item.price || 0);
           const itemNetPrice = Number(item.discountedPrice || item.price || 0);
@@ -1099,9 +1510,10 @@ MAHA THE LABEL
           }
 
           row["Tanggal"] = saleDateFormatted + ' ' + (sale.time || '');
-          row["ID Transaksi"] = sale.id;
+          row["ID Transaksi"] = transactionId;
           row["Qty"] = itemQty;
-          row["Item"] = `${item.Item || item.name || '-'} | ${item.part || '-'} | ${item.color || '-'} (${item.selectedSize || item.size || '-'})`;
+          row["SKU"] = item.sku || item.SKU || "-";
+          row["Item"] = `${item.Item || item.name || '-'} ${item.part || '-'} ${item.color || '-'} (${item.selectedSize || item.size || '-'})`;
           row["Unit Price"] = unitPrice;
           row["Total Item"] = totalItemBeforeDisc;
           row["Disc %"] = discPercentDisplay;
@@ -1114,6 +1526,7 @@ MAHA THE LABEL
           return row;
         });
       });
+
     } else {
       // TIPE INVENTORY / STOCK
       dataToExport = sourceData.map((p) => {
@@ -1137,12 +1550,37 @@ MAHA THE LABEL
       });
     }
 
+    const ws = XLSX.utils.json_to_sheet(dataToExport);
+
+    // Cari index kolom "ID Transaksi" dan paksa tipe selnya menjadi string ('s')
+    const range = XLSX.utils.decode_range(ws["!ref"] || "A1");
+    let idColIndex = -1;
+
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const headerCell = ws[XLSX.utils.encode_cell({ r: range.s.r, c })];
+      if (headerCell && String(headerCell.v) === "ID Transaksi") {
+        idColIndex = c;
+        break;
+      }
+    }
+
+    if (idColIndex !== -1) {
+      for (let r = range.s.r + 1; r <= range.e.r; r++) {
+        const cellRef = XLSX.utils.encode_cell({ r, c: idColIndex });
+        const cell = ws[cellRef];
+        if (cell) {
+          cell.v = String(cell.v ?? "");
+          cell.t = "s";
+          delete cell.w;
+        }
+      }
+    }
+
     const todayStr = new Date().toISOString().split('T')[0];
     const fileName = `Laporan_${sanitizedOutletName}_${type}_${todayStr}.xlsx`;
 
-    const worksheet = XLSX.utils.json_to_sheet(dataToExport);
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Laporan");
+    XLSX.utils.book_append_sheet(workbook, ws, "Laporan");
     XLSX.writeFile(workbook, fileName);
   };
 
@@ -1242,11 +1680,14 @@ MAHA THE LABEL
           discPercentDisplay = `${Math.round((totalDiscNominal / totalItemBeforeDisc) * 100)}%`;
         }
 
+        const skuCode = (item.sku || item.SKU || '-').toString().trim() || '-';
+
         return {
           date: sale.date,
           time: sale.time,
           qty: itemQty,
-          fullItemName: `${item.Item || item.name || '-'} | ${item.part || '-'} | ${item.color || '-'} (${item.selectedSize || item.size || '-'})`,
+          sku: skuCode,
+          fullItemName: `${item.Item || item.name || '-'} ${item.part || '-'} ${item.color || '-'} (${item.selectedSize || item.size || '-'})`,
           discPersen: discPercentDisplay,
           discNominal: Math.round(totalDiscNominal),
           finalPrice: Math.round(totalItemFinal),
@@ -1261,6 +1702,7 @@ MAHA THE LABEL
       <tr>
         <td>${row.date}<br/><small>${row.time}</small></td>
         <td style="text-align:center">${row.qty}</td>
+        <td style="font-family:monospace;font-size:9px">${row.sku}</td>
         <td>${row.fullItemName}</td>
         <td style="text-align:center">${row.discPersen}</td>
         <td style="text-align:right">Rp ${row.discNominal.toLocaleString('id-ID')}</td>
@@ -1340,7 +1782,8 @@ MAHA THE LABEL
               <tr>
                 <th>Waktu</th>
                 <th>Qty</th>
-                <th style="width:35%">Item | Part | Color (Size)</th>
+                <th>SKU</th>
+                <th style="width:25%">Item Part Color (Size)</th>
                 <th>Disc %</th>
                 <th>Disc Nominal</th>
                 <th>Final Price</th>
@@ -1354,7 +1797,7 @@ MAHA THE LABEL
               <tr class="footer-row">
                 <td style="text-align:right">TOTAL</td>
                 <td style="text-align:center">${totalQty}</td>
-                <td colspan="2"></td>
+                <td colspan="3"></td>
                 <td style="text-align:right">Rp ${totalDiscountNominal.toLocaleString('id-ID')}</td>
                 <td style="text-align:right">Rp ${grandTotal.toLocaleString('id-ID')}</td>
                 <td></td>
@@ -1421,21 +1864,32 @@ MAHA THE LABEL
   const recordActivity = () => setLastActivity(Date.now());
 
   const groupedProducts = useMemo(() => {
-    const filtered = displayedProducts.filter(p => {
+    const search = (searchTerm || "").trim().toLowerCase();
+
+    const filtered = displayedProducts.filter((p) => {
       if (!p) return false;
+      if (!search) return true;
+
       const name = String(p.Item || p.name || "").toLowerCase();
       const part = String(p.Part || p.part || "").toLowerCase();
       const color = String(p.Color || p.color || "").toLowerCase();
-      const search = (searchTerm || "").toLowerCase();
-      return name.includes(search) || part.includes(search) || color.includes(search);
+      const sku = String(p.sku || p.SKU || "").toLowerCase();
+
+      return (
+        name.includes(search) ||
+        part.includes(search) ||
+        color.includes(search) ||
+        sku.includes(search)
+      );
     });
 
     const groups: { [key: string]: any[] } = {};
-    filtered.forEach(p => {
-      const key = `${p.Item || p.name}-${p.Part || p.part}-${p.Color || p.color}`; 
+    filtered.forEach((p) => {
+      const key = `${p.Item || p.name}-${p.Part || p.part}-${p.Color || p.color}`;
       if (!groups[key]) groups[key] = [];
       groups[key].push(p);
     });
+
     return groups;
   }, [displayedProducts, searchTerm]);
 
@@ -1557,24 +2011,59 @@ MAHA THE LABEL
           {activeTab === 'pos' && (
             <div className="flex gap-8 h-full">
               <div className="flex-1 space-y-6">
-                <div className="relative">
-                  <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-600" size={18}/>
-                  <input placeholder="Search products..." className="w-full pl-12 pr-4 py-4 bg-[#1e293b] border border-slate-800 rounded-2xl text-sm" value={searchTerm} onChange={e => setSearchTerm(e.target.value)}/>
+                <div className="flex gap-3 items-center">
+                  <div className="relative flex-1">
+                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-600" size={18} />
+                    <input
+                      placeholder="Search products or SKU..."
+                      className="w-full pl-12 pr-4 py-4 bg-[#1e293b] border border-slate-800 rounded-2xl text-sm outline-none focus:border-blue-500"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          handleSearchSkuEnter(searchTerm);
+                        }
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScannerTarget("pos");
+                      setIsScannerOpen(true);
+                    }}
+                    className="px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase flex items-center gap-1.5 shrink-0 transition-all"
+                    title="Scan Barcode SKU ke Keranjang"
+                  >
+                    <Camera size={16} />
+                    <span>Scan SKU</span>
+                  </button>
                 </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {Object.values(groupedProducts).map((group, index) => {
-                    const displayItem = group[0]; 
+                    const displayItem = Array.isArray(group) ? group[0] : group;
+                    const skuCode = displayItem?.sku || displayItem?.SKU || "";
 
                     return (
-                      <div 
-                        key={index} 
+                      <div
+                        key={index}
                         className="p-5 bg-[#1e293b] rounded-[2rem] border border-slate-800 cursor-pointer hover:border-blue-500 transition-all shadow-xl"
                         onClick={() => setSizeModal({ show: true, product: group })}
                       >
-                        <div className="space-y-1">
+                        <div className="flex items-start justify-between gap-2">
                           <h4 className="text-white font-black uppercase text-sm tracking-tighter">
                             {displayItem.Item || displayItem.name}
                           </h4>
+
+                          {skuCode && (
+                            <span className="text-[10px] font-mono text-slate-400 bg-slate-900/80 border border-slate-700/80 px-1.5 py-0.5 rounded shrink-0">
+                              #{skuCode}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-1 mt-1">
                           <div className="flex gap-2">
                             <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full uppercase">
                               {displayItem.Part || displayItem.part}
@@ -1605,8 +2094,104 @@ MAHA THE LABEL
                   </div>
                   {cart.map((item, index) => (
                     <div key={`${item.Item || item.name}-${item.part}-${item.color}-${item.selectedSize}-${index}`} className="flex flex-col mb-4 bg-slate-800/50 p-4 rounded-2xl border border-slate-700">
-                      <div className="flex justify-between items-start">
-                        <div className="text-right">
+                      {/* 1. Jumlah -> 2. Item -> 3. Part, Color, Size + SKU kecil di kanan */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex gap-3 min-w-0">
+                          <div className="flex items-center justify-center bg-blue-600 text-white w-8 h-8 rounded-full font-bold text-xs shrink-0">
+                            {item.qty}x
+                          </div>
+
+                          <div className="min-w-0">
+                            <h4 className="font-bold text-white uppercase text-sm truncate">
+                              {item.Item || item.name}
+                            </h4>
+
+                            <p className="text-[10px] text-slate-400">
+                              {item.part} - {item.color} - {item.selectedSize}
+                            </p>
+                          </div>
+                        </div>
+
+                        {item.sku && (
+                          <span className="text-[10px] font-mono text-slate-400 bg-slate-900/80 border border-slate-700/80 px-1.5 py-0.5 rounded shrink-0">
+                            #{item.sku}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* 4. Kotak diskon */}
+                      <div className="flex items-center justify-between gap-2 mt-2.5">
+                        <span className="text-[11px] text-slate-400">Diskon / pcs:</span>
+
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex bg-[#0f172a] p-0.5 rounded-lg border border-slate-700">
+                            <button
+                              type="button"
+                              onClick={() => handleChangeDiscountType(item.sku, "rp")}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all ${
+                                getItemDiscountType(item) === "rp"
+                                  ? "bg-amber-500 text-slate-950"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              Rp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleChangeDiscountType(item.sku, "percent")}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all ${
+                                getItemDiscountType(item) === "percent"
+                                  ? "bg-amber-500 text-slate-950"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              %
+                            </button>
+                          </div>
+
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={getItemDiscountValue(item)}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => handleChangeDiscountValue(item.sku, e.target.value)}
+                            onBlur={(e) => {
+                              if (e.target.value === "" || e.target.value === "-") {
+                                handleChangeDiscountValue(item.sku, "0");
+                              }
+                            }}
+                            placeholder={getItemDiscountType(item) === "percent" ? "0%" : "0"}
+                            className="w-24 bg-[#0f172a] border border-slate-700 rounded-lg px-2 py-1 text-xs text-amber-300 font-bold text-right outline-none focus:border-amber-400"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 5. Harga */}
+                      <div className="flex items-center justify-between text-xs mt-1.5">
+                        <span className="text-slate-400">
+                          {item.qty} x Rp {getItemFinalUnitPrice(item).toLocaleString()}
+                          {getItemDiscountAmountPerUnit(item) > 0 && (
+                            <>
+                              <span className="line-through text-slate-500 ml-1.5">
+                                Rp {getItemUnitPrice(item).toLocaleString()}
+                              </span>
+                              <span className="text-amber-400 text-[10px] ml-1">
+                                (-
+                                {getItemDiscountType(item) === "percent"
+                                  ? `${getItemDiscountValue(item)}%`
+                                  : `Rp ${getItemDiscountAmountPerUnit(item).toLocaleString()}`}
+                                )
+                              </span>
+                            </>
+                          )}
+                        </span>
+                        <span className="font-black text-emerald-400">
+                          Rp {getItemSubtotal(item).toLocaleString()}
+                        </span>
+                      </div>
+
+                      <div className="flex items-start justify-between gap-2 mt-2">
+                        <div className="text-left">
                           {item.itemDiscValue > 0 && (
                             <p className="text-[10px] text-red-400 line-through">
                               Rp {Number(item.price).toLocaleString()}
@@ -1615,29 +2200,18 @@ MAHA THE LABEL
                           <p className="font-black text-blue-500">
                             Rp {Number(item.discountedPrice || item.price).toLocaleString()}
                           </p>
-                          <button
-                            onClick={() => removeFromCartByIndex(index)}
-                            className="text-[10px] bg-slate-800 px-2 py-1 rounded text-slate-400 hover:bg-red-900/30 hover:text-red-400 mt-2"
-                          >
-                            Remove Item #{index + 1}
-                          </button>
                         </div>
-                        <div className="flex gap-3">
-                          <div className="flex items-center justify-center bg-blue-600 text-white w-8 h-8 rounded-full font-bold text-xs shrink-0">
-                            {item.qty}x
-                          </div>
-                          
-                          <div>
-                            <h4 className="font-bold text-white uppercase text-sm">
-                              {item.Item || item.name}
-                            </h4>
-                            <p className="text-[10px] text-slate-400">
-                              {item.part} - {item.color} - {item.selectedSize}
-                            </p>
-                          </div>
-                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeFromCartByIndex(index)}
+                          title={`Hapus Item #${index + 1}`}
+                          className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 hover:text-red-400 transition-colors shrink-0"
+                        >
+                          <Trash2 size={14} />
+                        </button>
                       </div>
-    
+
                       {item.itemDiscValue > 0 && (
                         <div className="mt-1">
                           <span className="bg-red-500/10 text-red-400 text-[9px] px-2 py-0.5 rounded-full font-bold">
@@ -1675,43 +2249,279 @@ MAHA THE LABEL
             </div>
           )}
 
-          {activeTab === 'inventory' && (
+          {activeTab === "inventory" && (
             <div className="space-y-8">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                 <div className="bg-[#1e293b] p-8 rounded-[2.5rem] border border-slate-800">
-                  <h3 className="text-white font-black mb-6 flex items-center gap-2"><Plus size={18}/> TAMBAH STOK MANUAL</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+                    <h3 className="text-white font-black flex items-center gap-2 uppercase">
+                      <Plus size={18} />
+                      {inventoryMode === "product" ? "TAMBAH PRODUK BARU" : "TAMBAH STOK VIA SKU"}
+                    </h3>
+
+                    <div className="flex bg-[#0f172a] p-1 rounded-xl border border-slate-700">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInventoryMode("product");
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
+                          inventoryMode === "product"
+                            ? "bg-blue-600 text-white"
+                            : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Tambah Produk
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInventoryMode("stock");
+                          setManualName("");
+                          setManualPart("");
+                          setManualColor("");
+                          setManualSize("");
+                          setManualPrice("");
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${
+                          inventoryMode === "stock"
+                            ? "bg-emerald-600 text-white"
+                            : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Tambah Stok
+                      </button>
+                    </div>
+                  </div>
+
                   <form onSubmit={handleAddManual} className="grid grid-cols-2 gap-4">
-                    <input name="sku" placeholder="SKU" className="col-span-2 bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white" required/>
-                    <input name="name" placeholder="Item Name" className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white" required/>
-                    <select name="category" className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white">
-                      {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-                    </select>
-                    <input name="part" placeholder="Part" className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white"/>
-                    <input name="color" placeholder="Color" className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white"/>
-                    <input name="size" placeholder="Size" className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white" required/>
-                    <input name="price" type="number" placeholder="Price" className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white" required/>
-                    <input name="stock" type="number" placeholder="Stock" className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white" required/>
-                    <button type="submit" className="col-span-2 bg-blue-600 py-3 rounded-xl font-black text-xs uppercase text-white">Simpan Barang</button>
+
+                    {/* Pemilih Cabang Wajib */}
+                    <div className="col-span-2 space-y-1">
+                      <label className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                        Cabang Tujuan (Wajib)
+                      </label>
+                      {selectedOutlet && selectedOutlet !== "ALL" ? (
+                        <input
+                          type="text"
+                          value={targetManualOutlet}
+                          disabled
+                          className="w-full bg-slate-900/70 border border-slate-700 p-3 rounded-xl text-xs text-blue-400 font-bold cursor-not-allowed"
+                        />
+                      ) : (
+                        <select
+                          value={manualOutlet}
+                          onChange={(e) => setManualOutlet(e.target.value)}
+                          className="w-full bg-[#0f172a] border border-amber-500/50 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          required
+                        >
+                          <option value="">-- Pilih Cabang Tertentu --</option>
+                          {outletsList.map((outlet: any, idx: number) => {
+                            const name =
+                              typeof outlet === "string"
+                                ? outlet
+                                : outlet?.name || outlet?.outlet_name || "";
+                            if (!name) return null;
+                            return (
+                              <option key={idx} value={name} className="bg-slate-900 text-white">
+                                {name}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
+                    </div>
+
+                    <div className="col-span-2 space-y-1.5">
+                      <div className="flex gap-2">
+                        <input
+                          placeholder="Input atau scan SKU Barcode (contoh: 1M00809RED)"
+                          className="flex-1 bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          value={manualSku}
+                          onChange={(e) => setManualSku(e.target.value)}
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setScannerTarget("inventory");
+                            setIsScannerOpen(true);
+                          }}
+                          className="px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase flex items-center gap-1.5 shrink-0 transition-all"
+                          title="Scan Barcode 128 dengan Kamera"
+                        >
+                          <Camera size={15} />
+                          <span>Scan</span>
+                        </button>
+                      </div>
+
+                      {inventoryMode === "product" && matchedManualProduct && (
+                        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-300 text-[11px] flex items-center justify-between gap-2">
+                          <span>
+                            SKU sudah ada di cabang <strong>{targetManualOutlet}</strong>. Silakan pindah ke mode <strong>Tambah Stok</strong>.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setInventoryMode("stock")}
+                            className="shrink-0 bg-amber-500 text-slate-950 font-black text-[10px] px-2.5 py-1 rounded-lg uppercase"
+                          >
+                            Ke Tambah Stok
+                          </button>
+                        </div>
+                      )}
+
+                      {inventoryMode === "stock" && manualSku.trim() !== "" && !matchedManualProduct && (
+                        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-[11px] flex items-center justify-between gap-2">
+                          <span>
+                            SKU tidak ditemukan di cabang <strong>{targetManualOutlet}</strong>. Silakan gunakan mode <strong>Tambah Produk</strong> untuk menambah barang baru.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setInventoryMode("product")}
+                            className="shrink-0 bg-blue-600 text-white font-black text-[10px] px-2.5 py-1 rounded-lg uppercase"
+                          >
+                            Tambah Produk
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {inventoryMode === "product" ? (
+                      <>
+                        <input
+                          placeholder="Item Name"
+                          className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          value={manualName}
+                          onChange={(e) => setManualName(e.target.value)}
+                          required
+                        />
+                        <select
+                          className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          value={manualCategory}
+                          onChange={(e) => setManualCategory(e.target.value)}
+                        >
+                          {CATEGORIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          placeholder="Part"
+                          className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          value={manualPart}
+                          onChange={(e) => setManualPart(e.target.value)}
+                        />
+                        <input
+                          placeholder="Color"
+                          className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          value={manualColor}
+                          onChange={(e) => setManualColor(e.target.value)}
+                        />
+                        <input
+                          placeholder="Size"
+                          className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          value={manualSize}
+                          onChange={(e) => setManualSize(e.target.value)}
+                          required
+                        />
+                        <input
+                          type="number"
+                          placeholder="Price"
+                          className="bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          value={manualPrice}
+                          onChange={(e) => setManualPrice(e.target.value)}
+                          required
+                        />
+                        <input
+                          type="number"
+                          placeholder="Initial Stock"
+                          className="col-span-2 bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-blue-500"
+                          value={manualStock}
+                          onChange={(e) => setManualStock(e.target.value)}
+                          required
+                        />
+                        <button
+                          type="submit"
+                          disabled={Boolean(matchedManualProduct)}
+                          className="col-span-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 py-3 rounded-xl font-black text-xs uppercase text-white transition-all"
+                        >
+                          Simpan Produk Baru
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {matchedManualProduct && (
+                          <div className="col-span-2 p-4 rounded-2xl bg-[#0f172a] border border-emerald-500/40 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
+                                Rincian Barang Ditemukan
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-400">
+                                {matchedManualProduct.outlet_name}
+                              </span>
+                            </div>
+                            <p className="text-sm font-black text-white uppercase">
+                              {matchedManualProduct.Item || matchedManualProduct.name}
+                            </p>
+                            <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-300">
+                              <div>Part: <strong className="text-white">{matchedManualProduct.Part || "-"}</strong></div>
+                              <div>Color: <strong className="text-white">{matchedManualProduct.Color || "-"}</strong></div>
+                              <div>Size: <strong className="text-white">{matchedManualProduct.Size || "-"}</strong></div>
+                              <div>Kategori: <strong className="text-white">{matchedManualProduct.Category || "-"}</strong></div>
+                              <div>Harga: <strong className="text-blue-400">Rp {Number(matchedManualProduct.Price || 0).toLocaleString()}</strong></div>
+                              <div>Stok Saat Ini: <strong className="text-emerald-400">{parseInt(matchedManualProduct.Total || 0, 10)} pcs</strong></div>
+                            </div>
+                          </div>
+                        )}
+
+                        <input
+                          type="number"
+                          placeholder="Jumlah Stok Ditambahkan"
+                          className="col-span-2 bg-[#0f172a] border border-slate-700 p-3 rounded-xl text-xs text-white outline-none focus:border-emerald-500"
+                          value={manualStock}
+                          onChange={(e) => setManualStock(e.target.value)}
+                          required
+                        />
+                        <button
+                          type="submit"
+                          disabled={!matchedManualProduct}
+                          className="col-span-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 py-3 rounded-xl font-black text-xs uppercase text-white transition-all"
+                        >
+                          Tambahkan Stok
+                        </button>
+                      </>
+                    )}
                   </form>
                 </div>
 
                 <div className="bg-[#1e293b] p-8 rounded-[2.5rem] border border-slate-800 flex flex-col items-center justify-center text-center text-white">
-                  <div className="w-16 h-16 bg-blue-600/10 text-blue-500 rounded-full flex items-center justify-center mb-4"><Upload size={32}/></div>
+                  <div className="w-16 h-16 bg-blue-600/10 text-blue-500 rounded-full flex items-center justify-center mb-4">
+                    <Upload size={32} />
+                  </div>
                   <h3 className="font-black mb-2 uppercase tracking-widest">Manajemen Data Stok</h3>
-                  <p className="text-slate-500 text-xs mb-6 px-10">Gunakan CSV untuk update massal atau Export untuk laporan stok saat ini.</p>
-        
-                  <input type="file" ref={fileInputRef} className="hidden" onChange={handleImportCSV} accept=".csv"/>
-        
+                  <p className="text-slate-500 text-xs mb-6 px-10">
+                    Gunakan CSV untuk update massal atau Export untuk laporan stok saat ini.
+                  </p>
+
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    className="hidden"
+                    onChange={handleImportCSV}
+                    accept=".csv"
+                  />
+
                   <div className="flex gap-4 w-full px-6">
-                    <button 
-                      onClick={() => fileInputRef.current?.click()} 
+                    <button
+                      onClick={() => fileInputRef.current?.click()}
                       className="flex-1 bg-white text-black py-3 rounded-xl font-black text-[10px] uppercase hover:bg-slate-200 transition-all"
                     >
                       Import CSV
                     </button>
 
-                    <button 
-                      onClick={() => exportToExcel('inventory', products)}
+                    <button
+                      onClick={() => exportToExcel("inventory", products)}
                       className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-black text-[10px] uppercase hover:bg-blue-700 transition-all shadow-lg shadow-blue-600/20"
                     >
                       Export Excel
@@ -1721,6 +2531,7 @@ MAHA THE LABEL
               </div>
             </div>
           )}
+
 
           {activeTab === 'reports' && (
             <div className="space-y-6">
@@ -1782,6 +2593,7 @@ MAHA THE LABEL
                     <tr>
                       <th className="p-4">Tanggal</th>
                       <th className="p-4 text-center">Qty</th>
+                      <th className="p-4">SKU</th>
                       <th className="p-4">Item (Spec)</th>
                       <th className="p-4">PIC / Shift</th>
                       <th className="p-4">Method</th>
@@ -1813,6 +2625,10 @@ MAHA THE LABEL
 
                             <td className="p-4 font-bold text-blue-500 text-center">
                               {item.qty}
+                            </td>
+
+                            <td className="p-4 font-mono text-xs text-slate-300">
+                              {item.sku || item.SKU || s.sku || s.SKU || "-"}
                             </td>
 
                             <td className="p-4">
@@ -2285,12 +3101,18 @@ MAHA THE LABEL
                       if (!txt) return "";
                       return txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase();
                     };
+                    const itemSku = String(
+                      it?.sku || it?.SKU || it?.kode_sku || it?.barcode || ""
+                    ).trim();
 
                     return (
                       <div key={idx} className="flex flex-col mb-2">
                         <div className="flex justify-between">
                           <span className="flex-1 leading-tight">
-                            <strong className="font-black">{it.Item || it.name}</strong> 
+                            {itemSku && (
+                              <span className="text-[8px] mr-1">{itemSku}</span>
+                            )}
+                            <strong className="font-black">{it.Item || it.name}</strong>
                             <span>
                               {" "}{formatText(it.part)} {formatText(it.color)} ({String(it.selectedSize || it.size || "").toUpperCase()})
                             </span>
@@ -2434,6 +3256,18 @@ MAHA THE LABEL
           </div>
         </div>
       )}
+
+      <Barcode128ScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onScanSuccess={(code) => {
+          if (scannerTarget === "pos") {
+            handlePosBarcodeScan(code);
+          } else {
+            setManualSku(code);
+          }
+        }}
+      />
     </div>
   );
 }
