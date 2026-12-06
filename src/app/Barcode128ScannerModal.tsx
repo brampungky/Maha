@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
-import { Camera, X, RefreshCw } from "lucide-react";
+import { Camera, X, RefreshCw, SwitchCamera } from "lucide-react";
 
 interface Barcode128ScannerModalProps {
   isOpen: boolean;
@@ -17,29 +17,114 @@ export default function Barcode128ScannerModal({
 }: Barcode128ScannerModalProps) {
   const scannerContainerId = "maha-code128-reader";
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
+  const transitionLockRef = useRef<Promise<void>>(Promise.resolve());
+  const isMountedRef = useRef<boolean>(false);
+
   const [cameras, setCameras] = useState<{ id: string; label: string }[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [isStarting, setIsStarting] = useState<boolean>(false);
 
-  const stopScanner = async () => {
+  const runExclusive = async (task: () => Promise<void>) => {
+    const next = transitionLockRef.current.then(task, task);
+    transitionLockRef.current = next.catch(() => {});
+    return next;
+  };
+
+  const stopScannerInternal = async () => {
     const instance = html5QrCodeRef.current;
+    html5QrCodeRef.current = null;
+
     if (instance) {
       try {
         if (instance.isScanning) {
           await instance.stop();
         }
+      } catch {
+        // Abaikan error saat stop
+      }
+      try {
         await instance.clear();
       } catch {
-        // Abaikan error pembersihan saat unmount/close
+        // Abaikan error saat clear
       }
-      html5QrCodeRef.current = null;
+    }
+
+    const container = document.getElementById(scannerContainerId);
+    if (container) {
+      container.innerHTML = "";
+    }
+  };
+
+  const startCameraInternal = async (cameraId: string) => {
+    if (!isMountedRef.current || !isOpen || !cameraId) return;
+
+    setIsStarting(true);
+    setErrorMsg("");
+
+    try {
+      await stopScannerInternal();
+      // Jeda singkat agar driver kamera HP sempat melepas kamera sebelumnya
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      if (!isMountedRef.current || !isOpen) return;
+
+      const qrCode = new Html5Qrcode(scannerContainerId, {
+        formatsToSupport: [Html5QrcodeSupportedFormats.CODE_128],
+        verbose: false,
+      });
+      html5QrCodeRef.current = qrCode;
+
+      await qrCode.start(
+        cameraId,
+        {
+          fps: 15,
+          qrbox: (viewfinderWidth, viewfinderHeight) => {
+            const boxWidth = Math.min(Math.floor(viewfinderWidth * 0.85), 360);
+            const boxHeight = Math.min(Math.floor(viewfinderHeight * 0.45), 140);
+            return { width: boxWidth, height: boxHeight };
+          },
+        },
+        (decodedText) => {
+          const cleanCode = decodedText.trim();
+          if (!cleanCode) return;
+          runExclusive(async () => {
+            await stopScannerInternal();
+            onScanSuccess(cleanCode);
+            onClose();
+          });
+        },
+        () => {}
+      );
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setErrorMsg(
+          err?.message ||
+            "Gagal mengganti/menyalakan kamera. Coba tutup modal lalu buka lagi jika kamera HP terkunci."
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsStarting(false);
+      }
     }
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      runExclusive(stopScannerInternal);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     if (!isOpen) {
-      stopScanner();
+      setSelectedCameraId("");
+      setErrorMsg("");
+      setIsStarting(false);
+      runExclusive(stopScannerInternal);
       return;
     }
 
@@ -48,7 +133,7 @@ export default function Barcode128ScannerModal({
 
     Html5Qrcode.getCameras()
       .then((devices) => {
-        if (cancelled) return;
+        if (cancelled || !isMountedRef.current) return;
         if (!devices || devices.length === 0) {
           setErrorMsg("Kamera tidak terdeteksi. Pastikan izin kamera sudah diberikan di browser.");
           return;
@@ -60,81 +145,34 @@ export default function Barcode128ScannerModal({
         }));
         setCameras(formatted);
 
-        // Prioritaskan kamera belakang (environment) untuk HP, atau kamera pertama untuk laptop
         const backCamera = formatted.find((c) =>
           /back|rear|environment|belakang/i.test(c.label)
         );
-        setSelectedCameraId((prev) => prev || (backCamera ? backCamera.id : formatted[0].id));
+        setSelectedCameraId(backCamera ? backCamera.id : formatted[0].id);
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && isMountedRef.current) {
           setErrorMsg("Gagal mengakses kamera. Periksa izin kamera pada browser HP atau laptop.");
         }
       });
 
     return () => {
       cancelled = true;
-      stopScanner();
     };
   }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || !selectedCameraId) return;
-
-    let cancelled = false;
-
-    const startScanner = async () => {
-      await stopScanner();
-      if (cancelled) return;
-
-      setIsStarting(true);
-      setErrorMsg("");
-
-      try {
-        const qrCode = new Html5Qrcode(scannerContainerId, { verbose: false });
-        html5QrCodeRef.current = qrCode;
-
-        await qrCode.start(
-          selectedCameraId,
-          {
-            fps: 15,
-            qrbox: (viewfinderWidth, viewfinderHeight) => {
-              const boxWidth = Math.min(Math.floor(viewfinderWidth * 0.85), 360);
-              const boxHeight = Math.min(Math.floor(viewfinderHeight * 0.45), 140);
-              return { width: boxWidth, height: boxHeight };
-            },
-          },
-          (decodedText) => {
-            const cleanCode = decodedText.trim();
-            if (!cleanCode) return;
-            stopScanner().finally(() => {
-              onScanSuccess(cleanCode);
-              onClose();
-            });
-          },
-          () => {}
-        );
-      } catch (err: any) {
-        if (!cancelled) {
-          setErrorMsg(
-            err?.message ||
-              "Tidak dapat menyalakan kamera. Pastikan situs diakses via HTTPS atau localhost."
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setIsStarting(false);
-        }
-      }
-    };
-
-    startScanner();
-
-    return () => {
-      cancelled = true;
-      stopScanner();
-    };
+    runExclusive(() => startCameraInternal(selectedCameraId));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, selectedCameraId]);
+
+  const handleSwitchCamera = () => {
+    if (cameras.length < 2 || isStarting) return;
+    const currentIndex = cameras.findIndex((c) => c.id === selectedCameraId);
+    const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % cameras.length : 0;
+    setSelectedCameraId(cameras[nextIndex].id);
+  };
 
   if (!isOpen) return null;
 
@@ -151,7 +189,10 @@ export default function Barcode128ScannerModal({
           <button
             type="button"
             onClick={() => {
-              stopScanner().finally(onClose);
+              runExclusive(async () => {
+                await stopScannerInternal();
+                onClose();
+              });
             }}
             className="text-slate-400 hover:text-white p-1"
           >
@@ -161,13 +202,25 @@ export default function Barcode128ScannerModal({
 
         {cameras.length > 1 && (
           <div className="space-y-1">
-            <label className="text-[10px] font-bold uppercase text-slate-400">
-              Pilih Kamera
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="text-[10px] font-bold uppercase text-slate-400">
+                Pilih Kamera
+              </label>
+              <button
+                type="button"
+                onClick={handleSwitchCamera}
+                disabled={isStarting}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-[10px] font-black uppercase tracking-wide text-white transition-colors"
+              >
+                <SwitchCamera size={13} />
+                <span>Ganti Kamera</span>
+              </button>
+            </div>
             <select
               value={selectedCameraId}
+              disabled={isStarting}
               onChange={(e) => setSelectedCameraId(e.target.value)}
-              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-blue-500"
+              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-blue-500 disabled:opacity-50"
             >
               {cameras.map((cam) => (
                 <option key={cam.id} value={cam.id}>
