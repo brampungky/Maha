@@ -2067,11 +2067,6 @@ MAHA THE LABEL
                       className="w-full pl-12 pr-4 py-4 bg-[#1e293b] border border-slate-800 rounded-2xl text-sm outline-none focus:border-blue-500"
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          handleSearchSkuEnter(searchTerm);
-                        }
-                      }}
                     />
                   </div>
                   <button
