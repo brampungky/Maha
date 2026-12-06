@@ -70,7 +70,6 @@ export default function Barcode128ScannerModal({
       if (!isMountedRef.current || !isOpen) return;
 
       const qrCode = new Html5Qrcode(scannerContainerId, {
-        formatsToSupport: [Html5QrcodeSupportedFormats.CODE_128],
         verbose: false,
       });
       html5QrCodeRef.current = qrCode;
