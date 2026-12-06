@@ -56,15 +56,15 @@ export default function Barcode128ScannerModal({
     }
   };
 
-  const startCameraInternal = async (cameraId: string) => {
+  const startCameraWithId = async (cameraId: string) => {
     if (!isMountedRef.current || !isOpen || !cameraId) return;
 
+    setSelectedCameraId(cameraId);
     setIsStarting(true);
     setErrorMsg("");
 
     try {
       await stopScannerInternal();
-      // Jeda singkat agar driver kamera HP sempat melepas kamera sebelumnya
       await new Promise((resolve) => setTimeout(resolve, 250));
 
       if (!isMountedRef.current || !isOpen) return;
@@ -148,7 +148,8 @@ export default function Barcode128ScannerModal({
         const backCamera = formatted.find((c) =>
           /back|rear|environment|belakang/i.test(c.label)
         );
-        setSelectedCameraId(backCamera ? backCamera.id : formatted[0].id);
+        const initialCamId = backCamera ? backCamera.id : formatted[0].id;
+        runExclusive(() => startCameraWithId(initialCamId));
       })
       .catch(() => {
         if (!cancelled && isMountedRef.current) {
@@ -159,19 +160,20 @@ export default function Barcode128ScannerModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen || !selectedCameraId) return;
-    runExclusive(() => startCameraInternal(selectedCameraId));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, selectedCameraId]);
+  }, [isOpen]);
 
   const handleSwitchCamera = () => {
     if (cameras.length < 2 || isStarting) return;
     const currentIndex = cameras.findIndex((c) => c.id === selectedCameraId);
     const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % cameras.length : 0;
-    setSelectedCameraId(cameras[nextIndex].id);
+    runExclusive(() => startCameraWithId(cameras[nextIndex].id));
+  };
+
+  const handleSelectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const nextId = e.target.value;
+    if (!nextId || isStarting) return;
+    runExclusive(() => startCameraWithId(nextId));
   };
 
   if (!isOpen) return null;
@@ -219,7 +221,7 @@ export default function Barcode128ScannerModal({
             <select
               value={selectedCameraId}
               disabled={isStarting}
-              onChange={(e) => setSelectedCameraId(e.target.value)}
+              onChange={handleSelectChange}
               className="w-full bg-[#0f172a] border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-blue-500 disabled:opacity-50"
             >
               {cameras.map((cam) => (
