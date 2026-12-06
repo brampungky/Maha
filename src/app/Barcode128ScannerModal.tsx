@@ -79,8 +79,9 @@ export default function Barcode128ScannerModal({
         {
           fps: 15,
           qrbox: (viewfinderWidth, viewfinderHeight) => {
-            const boxWidth = Math.min(Math.floor(viewfinderWidth * 0.85), 360);
-            const boxHeight = Math.min(Math.floor(viewfinderHeight * 0.45), 140);
+            const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+            const boxWidth = Math.max(Math.floor(viewfinderWidth * 0.9), 250);
+            const boxHeight = Math.max(Math.floor(viewfinderHeight * 0.7), Math.floor(minEdge * 0.5));
             return { width: boxWidth, height: boxHeight };
           },
         },
