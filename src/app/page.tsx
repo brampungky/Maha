@@ -51,6 +51,12 @@ function formatDateWithOrdinal(dateInput: any) {
   return `${month} ${day}<sup>${suffix}</sup>, ${year}`;
 }
 
+const APP_VERSION = "v3.0";
+const COPYRIGHT_YEAR = "2026";
+const AUTHOR_NAME = "Bram Pungky";
+const LOGO_URL = "/logo-maha.png"; // Sesuaikan dengan path file logo Anda di folder public/
+const BG_PHOTO_URL = "/bg-login.jpg"; // Sesuaikan dengan path foto latar Anda di folder public/
+
 export default function POSMahaManagement() {
   const [selectedOutlet, setSelectedOutlet] = useState('Maha Lembongan');
   const [outletsList, setOutletsList] = useState<any[]>([]);
@@ -1895,11 +1901,53 @@ MAHA THE LABEL
 
   if (!currentUser) {
     return (
-      <div className="h-screen bg-[#0f172a] flex items-center justify-center">
-        <div className="bg-[#1e293b] p-10 rounded-[3rem] border border-slate-700 w-80 text-center shadow-2xl">
-          <h1 className="text-white font-black mb-6 uppercase tracking-tighter">MAHA POS LOGIN</h1>
-          <input type="password" placeholder="PIN" className="w-full bg-slate-900 border border-slate-800 rounded-xl py-4 text-center text-white text-2xl mb-4 outline-none focus:border-blue-500" value={loginPin} onChange={e => setLoginPin(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleLogin()}/>
-          <button onClick={handleLogin} className="w-full bg-blue-600 text-white py-4 rounded-xl font-black text-xs">ENTER SYSTEM</button>
+      <div className="relative h-screen bg-[#0f172a] flex items-center justify-center p-4 overflow-hidden">
+        {/* Foto latar belakang */}
+        <img
+          src={BG_PHOTO_URL}
+          alt="Latar Belakang Maha POS"
+          className="absolute inset-0 w-full h-full object-cover"
+        />
+        {/* Overlay gelap agar kotak login & teks tetap kontras */}
+        <div className="absolute inset-0 bg-[#0f172a]/10 backdrop-blur-[2px]" />
+
+        {/* Kotak login di depan foto */}
+        <div className="relative z-10 bg-[#1e293b]/95 p-10 rounded-[3rem] border border-slate-700 w-80 text-center shadow-2xl">
+          <img
+            src={LOGO_URL}
+            alt="Logo Maha"
+            className="w-50 h-16 mx-auto mb-3 object-contain rounded-2xl"
+          />
+
+          <h1 className="text-white font-black mb-6 uppercase tracking-tighter">
+            MAHA POS LOGIN
+          </h1>
+
+          <input
+            type="password"
+            placeholder="PIN"
+            className="w-full bg-slate-900 border border-slate-800 rounded-xl py-4 text-center text-white text-2xl mb-4 outline-none focus:border-blue-500"
+            value={loginPin}
+            onChange={(e) => setLoginPin(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleLogin()}
+          />
+
+          <button
+            onClick={handleLogin}
+            className="w-full bg-blue-600 hover:bg-blue-500 transition-colors text-white py-4 rounded-xl font-black text-xs"
+          >
+            ENTER SYSTEM
+          </button>
+
+          <div className="mt-6 pt-4 border-t border-slate-800/80 space-y-1">
+            <p className="text-[11px] text-slate-400">
+              © {COPYRIGHT_YEAR} by{" "}
+              <span className="font-semibold text-slate-300">{AUTHOR_NAME}</span>
+            </p>
+            <p className="text-[10px] font-bold tracking-wider uppercase text-slate-500">
+              {APP_VERSION}
+            </p>
+          </div>
         </div>
       </div>
     );
