@@ -57,6 +57,26 @@ const AUTHOR_NAME = "Bram Pungky";
 const LOGO_URL = "/logo-maha.png"; // Sesuaikan dengan path file logo Anda di folder public/
 const BG_PHOTO_URL = "/bg-login.jpg"; // Sesuaikan dengan path foto latar Anda di folder public/
 
+type SaleTargetType = "category" | "item" | "item_part_color" | "sku";
+
+export type PromoDiscountType = "percent" | "rp" | "sale";
+
+export type SalePromotion = {
+  id: string;
+  name: string;
+  start_date: string;
+  end_date?: string | null;
+  discount_type: PromoDiscountType;
+  discount_value: number;
+  target_type: SaleTargetType;
+  skus?: string[] | null;
+  items?: string[] | null;
+  item_part_color?: string[] | null;
+  categories?: string[] | null;
+  outlets?: string[] | null;
+  is_active: boolean;
+};
+
 export default function POSMahaManagement() {
   const [selectedOutlet, setSelectedOutlet] = useState('Maha Lembongan');
   const [outletsList, setOutletsList] = useState<any[]>([]);
@@ -84,84 +104,111 @@ export default function POSMahaManagement() {
     return product.outlet_name === selectedOutlet;
   });
 
-  const getItemUnitPrice = (item: any) =>
-    Math.max(0, Number(item.Price ?? item.price ?? 0) || 0);
+  const getItemUnitPrice = (item: any): number => {
+    return Number(item?.price ?? item?.Price ?? 0) || 0;
+  };
 
-  const getItemDiscountType = (item: any): "rp" | "percent" =>
-    item?.discountType === "rp" ? "rp" : "percent";
+  const getItemDiscountType = (item: any): "rp" | "percent" | "sale" => {
+    const t = item?.itemDiscType ?? item?.discountType ?? "percent";
+    if (t === "sale") return "sale";
+    if (t === "rp" || t === "nominal") return "rp";
+    return "percent";
+  };
 
-  const getItemDiscountValue = (item: any) => {
-    if (item?.discountValue === undefined || item?.discountValue === null) return 0;
-    return item.discountValue;
+  const getItemDiscountValue = (item: any): string | number => {
+    const val = item?.itemDiscValue ?? item?.discountValue ?? 0;
+    return val;
   };
 
   const subtotalGross = cart.reduce((acc, item) => {
-    return acc + (Number(item.price || 0) * item.qty);
+    const unitPrice = Number(item?.Price ?? item?.price ?? 0) || 0;
+    const qty = Math.max(1, parseInt(item?.qty ?? item?.quantity ?? 1, 10) || 1);
+    return acc + unitPrice * qty;
   }, 0);
 
-  const calculateItemDiscountTotal = (item: any, nextType?: "rp" | "percent", nextRawVal?: string | number) => {
-    const unitPrice = Math.max(0, Number(getItemUnitPrice(item)) || 0);
+  const getItemBaseOrPromoPrice = (item: any): number => {
+    if (item?.discountedPrice !== undefined && item?.discountedPrice !== null) {
+      return Math.max(0, Number(item.discountedPrice) || 0);
+    }
+    return Math.max(0, getItemUnitPrice(item));
+  };
+
+  const calculateItemDiscountTotal = (
+    item: any,
+    nextType?: "rp" | "percent",
+    nextRawVal?: string | number
+  ) => {
+    const basePrice = getItemBaseOrPromoPrice(item);
     const qty = Math.max(0, Number(item.qty || item.quantity || 1) || 0);
     const type = nextType ?? getItemDiscountType(item);
     const rawVal = nextRawVal !== undefined ? nextRawVal : getItemDiscountValue(item);
 
     if (rawVal === "" || rawVal === "-") return 0;
 
-    const numVal = Math.max(0, Number(parseFloat(String(rawVal))) || 0);
-    if (unitPrice === 0 || qty === 0 || numVal === 0) return 0;
+    const numVal = Number(parseFloat(String(rawVal)));
+    if (Number.isNaN(numVal) || basePrice === 0 || qty === 0 || numVal === 0) return 0;
 
     if (type === "percent") {
       const clampedPercent = Math.min(100, numVal);
-      const discPerPcs = (unitPrice * clampedPercent) / 100;
+      const discPerPcs = (basePrice * clampedPercent) / 100;
       return Math.round(discPerPcs * qty);
     }
 
-    const discPerPcs = Math.min(unitPrice, numVal);
+    const discPerPcs = Math.min(basePrice, numVal);
     return Math.round(discPerPcs * qty);
   };
 
-  const totalItemDiscount = cart.reduce((acc, item) => {
-    const hargaAsliTotal = Number(item.price || 0) * item.qty;
-    const hargaDiskonTotal = Number(item.discountedPrice || item.price) * item.qty;
-    return acc + (hargaAsliTotal - hargaDiskonTotal);
-  }, 0);
+  const totalItemDiscount = 0;
 
   const totalItemDiscountA = cart.reduce((sum, item) => {
-    const itemDisc =
-      typeof item.discountAmount === "number"
-        ? item.discountAmount
-        : calculateItemDiscountTotal(item);
-    return sum + itemDisc;
+    const itemDisc = calculateItemDiscountTotal(item);
+    return sum + (Number.isNaN(itemDisc) ? 0 : itemDisc);
   }, 0);
 
-  const subtotalNet = cart.reduce((acc, item) => acc + (Number(item.discountedPrice || item.price) * item.qty), 0);
+  const subtotalNet = cart.reduce((acc, item) => {
+    const qty = Math.max(1, parseInt(item?.qty ?? item?.quantity ?? 1, 10) || 1);
+    const baseOrPromoPrice =
+      item?.discountedPrice !== undefined && item?.discountedPrice !== null
+        ? Number(item.discountedPrice)
+        : getItemUnitPrice(item);
+    return acc + baseOrPromoPrice * qty;
+  }, 0);
 
-  const globalDiscountAmount = discountType === 'percent' 
-    ? (subtotalNet * discountValue / 100) 
-    : discountValue;
+  const globalDiscountAmount =
+    discountType === "percent"
+      ? (subtotalNet * Number(discountValue || 0)) / 100
+      : Number(discountValue || 0);
 
-  const grandTotalDiscount = totalItemDiscount + totalItemDiscountA + (Number(globalDiscountAmount) || 0);
-  const totalFinal = subtotalNet - grandTotalDiscount;
+  const grandTotalDiscount = totalItemDiscountA + (Number(globalDiscountAmount) || 0);
+  const totalFinal = Math.max(0, subtotalNet - grandTotalDiscount);
 
   // Nominal potongan Rupiah per pcs
   const getItemDiscountAmountPerUnit = (item: any): number => {
-    const unitPrice = getItemUnitPrice(item);
+    const baseOrPromoPrice =
+      item?.discountedPrice !== undefined && item?.discountedPrice !== null
+        ? Number(item.discountedPrice)
+        : getItemUnitPrice(item);
     const type = getItemDiscountType(item);
-    const val = Number(item?.discountValue ?? 0) || 0;
+    const val = Number(getItemDiscountValue(item)) || 0;
 
+    if (val === 0) return 0;
     if (type === "percent") {
-      const clampedPercent = Math.min(100, Math.max(0, val));
-      return Math.round((unitPrice * clampedPercent) / 100);
+      return Math.round((baseOrPromoPrice * Math.min(100, val)) / 100);
     }
-
-    return Math.min(unitPrice, Math.round(val));
+    return Math.round(val);
   };
 
-  const getItemFinalUnitPrice = (item: any): number =>
-    Math.max(0, getItemUnitPrice(item) - getItemDiscountAmountPerUnit(item));
+  const getItemFinalUnitPrice = (item: any): number => {
+    const baseOrPromoPrice =
+      item?.discountedPrice !== undefined && item?.discountedPrice !== null
+        ? Number(item.discountedPrice)
+        : getItemUnitPrice(item);
+    const manualDisc = getItemDiscountAmountPerUnit(item);
+    return Math.max(0, baseOrPromoPrice - manualDisc);
+  };
 
   const getItemSubtotal = (item: any): number => {
-    const qty = Math.max(1, parseInt(item?.qty ?? 1, 10) || 1);
+    const qty = Number(item?.qty) || 0;
     return getItemFinalUnitPrice(item) * qty;
   };
 
@@ -243,6 +290,39 @@ export default function POSMahaManagement() {
   const [sizeModal, setSizeModal] = useState<{ show: boolean; product: any }>({ show: false, product: null });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const activeOutlet =
+      currentUser?.outlet ||
+      currentUser?.outlet_name ||
+      currentUser?.cabang ||
+      selectedOutlet ||
+      "";
+
+  const getCatalogCardPromotion = (
+    productOrGroup: any,
+    promotions: SalePromotion[],
+    outletName: string
+  ): SalePromotion | null => {
+    // 1. Cek langsung pada objek utama
+    const directPromo = getActivePromotionForProduct(productOrGroup, promotions, outletName);
+    if (directPromo) return directPromo;
+
+    // 2. Jika kartu mewakili grup varian (misal property variants / sizes / items), cek di dalamnya
+    const nestedList =
+      productOrGroup?.variants ||
+      productOrGroup?.sizes ||
+      productOrGroup?.items ||
+      [];
+
+    if (Array.isArray(nestedList)) {
+      for (const variant of nestedList) {
+        const found = getActivePromotionForProduct(variant, promotions, outletName);
+        if (found) return found;
+      }
+    }
+
+    return null;
+  };
+
   // Pengecekan role pengguna yang sedang login
   const userRole = (currentUser?.role || "").toString().toLowerCase().trim();
   const isManager = userRole === 'manager';
@@ -267,6 +347,7 @@ export default function POSMahaManagement() {
   const [manualSize, setManualSize] = useState("");
   const [manualPrice, setManualPrice] = useState<string>("");
   const [manualStock, setManualStock] = useState<string>("");
+  const [manualStockSearch, setManualStockSearch] = useState("");
 
   const [manualOutlet, setManualOutlet] = useState<string>(
     selectedOutlet && selectedOutlet !== "ALL"
@@ -521,15 +602,21 @@ export default function POSMahaManagement() {
       .toString()
       .trim();
 
-  const handleChangeDiscountType = (skuCode: string, nextType: "rp" | "percent") => {
-    setCart((prevCart) =>
-      prevCart.map((item) => {
-        const sameSku =
-          (item.sku || "").toString().trim().toLowerCase() ===
-          skuCode.trim().toLowerCase();
-        if (!sameSku) return item;
+  const isSameCartItem = (item: any, skuCode: string, targetIndex?: number) => {
+    const cleanTargetSku = (skuCode || "").toString().trim().toLowerCase();
+    const itemSku = (item?.sku || "").toString().trim().toLowerCase();
+    if (cleanTargetSku && itemSku) {
+      return itemSku === cleanTargetSku;
+    }
+    return targetIndex !== undefined;
+  };
 
-        const currentVal = getItemDiscountValue(item);
+  const handleChangeDiscountType = (skuCode: string, nextType: "rp" | "percent", targetIndex?: number) => {
+    setCart((prevCart) =>
+      prevCart.map((item, idx) => {
+        if (!isSameCartItem(item, skuCode, targetIndex === idx ? idx : undefined)) return item;
+
+        const currentVal = Number(getItemDiscountValue(item)) || 0;
         const maxVal = nextType === "percent" ? 100 : getItemUnitPrice(item);
         const clampedVal = Math.min(currentVal, maxVal);
         const updatedDiscountAmount = calculateItemDiscountTotal(item, nextType, clampedVal);
@@ -537,28 +624,28 @@ export default function POSMahaManagement() {
         return {
           ...item,
           discountType: nextType,
+          itemDiscType: nextType,
           discountValue: clampedVal,
+          itemDiscValue: clampedVal,
           discountAmount: updatedDiscountAmount,
         };
       })
     );
   };
 
-  const handleChangeDiscountValue = (skuCode: string, rawVal: string) => {
+  const handleChangeDiscountValue = (skuCode: string, rawVal: string, targetIndex?: number) => {
     setCart((prevCart) =>
-      prevCart.map((item) => {
-        const sameSku =
-          (item.sku || "").toString().trim().toLowerCase() ===
-          skuCode.trim().toLowerCase();
-        if (!sameSku) return item;
+      prevCart.map((item, idx) => {
+        if (!isSameCartItem(item, skuCode, targetIndex === idx ? idx : undefined)) return item;
 
         const type = getItemDiscountType(item);
 
-        // Izinkan karakter sementara saat mengetik tanda minus atau mengosongkan input
         if (rawVal === "" || rawVal === "-") {
+          const nextDraft = type === "percent" && rawVal === "-" ? "" : rawVal;
           return {
             ...item,
-            discountValue: type === "percent" && rawVal === "-" ? "" : rawVal,
+            discountValue: nextDraft,
+            itemDiscValue: nextDraft,
             discountAmount: 0,
           };
         }
@@ -568,6 +655,7 @@ export default function POSMahaManagement() {
           return {
             ...item,
             discountValue: 0,
+            itemDiscValue: 0,
             discountAmount: 0,
           };
         }
@@ -577,6 +665,7 @@ export default function POSMahaManagement() {
           return {
             ...item,
             discountValue: clampedPercent,
+            itemDiscValue: clampedPercent,
             discountAmount: calculateItemDiscountTotal(item, type, clampedPercent),
           };
         }
@@ -586,14 +675,15 @@ export default function POSMahaManagement() {
           return {
             ...item,
             discountValue: maxRp,
+            itemDiscValue: maxRp,
             discountAmount: calculateItemDiscountTotal(item, type, maxRp),
           };
         }
 
-        // Simpan rawVal jika sedang mengetik desimal/minus agar tampilan input tidak meloncat
         return {
           ...item,
           discountValue: rawVal,
+          itemDiscValue: rawVal,
           discountAmount: calculateItemDiscountTotal(item, type, rawVal),
         };
       })
@@ -919,13 +1009,151 @@ export default function POSMahaManagement() {
     }, 300);
   };
 
+  const buildItemPartColorKey = (product: any): string => {
+    const itemVal = String(product?.Item || product?.item || product?.name || "").trim();
+    const partVal = String(product?.Part || product?.part || "-").trim() || "-";
+    const colorVal = String(product?.Color || product?.color || "-").trim() || "-";
+    return `${itemVal} | ${partVal} | ${colorVal}`;
+  };
+
+  const uniqueItemPartColors = useMemo(() => {
+    const set = new Set<string>();
+    (products || []).forEach((p: any) => {
+      const itemVal = String(p?.Item || p?.item || p?.name || "").trim();
+      if (!itemVal) return;
+      set.add(buildItemPartColorKey(p));
+    });
+    return Array.from(set).sort();
+  }, [products]);
+
+  const [selectedPromoItemPartColors, setSelectedPromoItemPartColors] = useState<string[]>([]);
+
+  const isPromotionActiveOnDate = (promo: SalePromotion, targetDate = new Date()): boolean => {
+    if (!promo.is_active) return false;
+
+    const start = new Date(`${promo.start_date}T00:00:00`);
+    if (Number.isNaN(start.getTime())) return false;
+    if (targetDate < start) return false;
+
+    // Jika end_date kosong / null → berlaku seterusnya
+    if (!promo.end_date || String(promo.end_date).trim() === "") {
+      return true;
+    }
+
+    const end = new Date(`${promo.end_date}T23:59:59.999`);
+    if (Number.isNaN(end.getTime())) return false;
+
+    return targetDate <= end;
+  };
+
+  const getPromoPricing = (
+    unitPrice: number,
+    promo: SalePromotion | null | undefined
+  ): {
+    finalPrice: number;
+    discountAmount: number;
+    badgeLabel: string;
+  } => {
+    const basePrice = Number(unitPrice) || 0;
+    if (!promo) {
+      return { finalPrice: basePrice, discountAmount: 0, badgeLabel: "" };
+    }
+
+    const val = Number(promo.discount_value) || 0;
+
+    if (promo.discount_type === "percent") {
+      const discAmount = Math.round((basePrice * val) / 100);
+      const finalPrice = Math.max(0, basePrice - discAmount);
+      return {
+        finalPrice,
+        discountAmount: basePrice - finalPrice,
+        badgeLabel: `-${val}%`,
+      };
+    }
+
+    if (promo.discount_type === "sale") {
+      const salePrice = Math.max(0, Math.round(val));
+      return {
+        finalPrice: salePrice,
+        discountAmount: basePrice - salePrice, // bisa minus jika salePrice > basePrice
+        badgeLabel: `SALE Rp ${salePrice.toLocaleString("id-ID")}`,
+      };
+    }
+
+    // discount_type === "rp" (nominal potongan, mendukung minus)
+    const discAmount = Math.round(val);
+    const finalPrice = Math.max(0, basePrice - discAmount);
+    return {
+      finalPrice,
+      discountAmount: discAmount,
+      badgeLabel:
+        discAmount < 0
+          ? `+Rp ${Math.abs(discAmount).toLocaleString("id-ID")}`
+          : `-Rp ${discAmount.toLocaleString("id-ID")}`,
+    };
+  };
+
+  const getActivePromotionForProduct = (
+    product: any,
+    promotions: SalePromotion[],
+    outletName?: string,
+    targetDate = new Date()
+  ): SalePromotion | null => {
+    if (!Array.isArray(promotions)) return null;
+
+    const sku = String(product?.sku || product?.SKU || "").trim().toLowerCase();
+    const itemName = String(product?.Item || product?.item || product?.name || "").trim().toLowerCase();
+    const categoryName = String(product?.category || product?.Category || "").trim().toLowerCase();
+    const normalizedOutlet = String(outletName || "").trim().toLowerCase();
+
+    return (
+      promotions.find((promo) => {
+        if (!isPromotionActiveOnDate(promo, targetDate)) return false;
+
+        // Filter outlet bila dibatasi
+        if (promo.outlets && promo.outlets.length > 0 && !promo.outlets.includes("ALL")) {
+          const outletAllowed = promo.outlets.some(
+            (o) => String(o).trim().toLowerCase() === normalizedOutlet
+          );
+          if (!outletAllowed) return false;
+        }
+
+        if (promo.target_type === "item_part_color") {
+          const prodKey = buildItemPartColorKey(product).toLowerCase();
+          return (
+            Boolean(String(product?.Item || product?.item || product?.name || "").trim()) &&
+            Array.isArray(promo.item_part_color) &&
+            promo.item_part_color.some((k) => String(k).trim().toLowerCase() === prodKey)
+          );
+        }
+
+        if (promo.target_type === "item") {
+          return Boolean(itemName) && Array.isArray(promo.items) &&
+            promo.items.some((i) => String(i).trim().toLowerCase() === itemName);
+        }
+
+        if (promo.target_type === "category") {
+          return Boolean(categoryName) && Array.isArray(promo.categories) &&
+            promo.categories.some((c) => String(c).trim().toLowerCase() === categoryName);
+        }
+
+        return false;
+      }) || null
+    );
+  };
+
+  const [salePromotions, setSalePromotions] = useState<SalePromotion[]>([]);
+  const [loadingPromotions, setLoadingPromotions] = useState(false);
+
+  const activePromo = getActivePromotionForProduct(products, salePromotions, activeOutlet);
+
   const addToCart = (
     product: any,
     selectedPart: string,
     selectedColor: string,
     selectedSize: string,
-    discType: string = "percent",
-    discValue: number = 0
+    discType?: string,
+    discValue?: number
   ) => {
     const originalPrice = Number(product.Price || product.price || 0);
     const stokTersedia = parseInt(product.Total || product.Display || 0);
@@ -934,16 +1162,65 @@ export default function POSMahaManagement() {
     const cleanColor = (selectedColor || "").toString().trim();
     const cleanSize = (selectedSize || "").toString().trim().toUpperCase();
 
-    // Normalisasi tipe diskon: 'nominal' -> 'rp', selain itu 'percent'
-    const normalizedType: "rp" | "percent" =
-      discType === "nominal" || discType === "rp" ? "rp" : "percent";
-    const normalizedValue = Math.max(0, Number(discValue) || 0);
+    const targetOutletForPromo =
+      selectedOutlet && selectedOutlet !== "ALL"
+        ? selectedOutlet
+        : activeOutlet;
 
-    const unitDisc =
-      normalizedType === "percent"
-        ? Math.round((originalPrice * Math.min(100, normalizedValue)) / 100)
-        : Math.min(originalPrice, Math.round(normalizedValue));
-    const finalPricePerUnit = Math.max(0, originalPrice - unitDisc);
+    const matchedPromo = getActivePromotionForProduct(
+      {
+        ...product,
+        Part: cleanPart || product.Part,
+        Color: cleanColor || product.Color,
+      },
+      salePromotions,
+      targetOutletForPromo
+    );
+
+    const hasExplicitDiscount =
+      discValue !== undefined &&
+      discValue !== null &&
+      !Number.isNaN(Number(discValue)) &&
+      Number(discValue) !== 0;
+
+    const rawType = hasExplicitDiscount
+      ? discType
+      : matchedPromo
+        ? matchedPromo.discount_type
+        : discType || "percent";
+
+    const rawValue = hasExplicitDiscount
+      ? Number(discValue)
+      : matchedPromo
+        ? Number(matchedPromo.discount_value)
+        : 0;
+
+    const normalizedType: "rp" | "percent" | "sale" =
+      rawType === "sale"
+        ? "sale"
+        : rawType === "nominal" || rawType === "rp"
+          ? "rp"
+          : "percent";
+
+    const normalizedValue =
+      normalizedType === "sale"
+        ? Math.max(0, Number(rawValue) || 0)
+        : Number(rawValue) || 0;
+
+    let finalPricePerUnit = originalPrice;
+    let unitDisc = 0;
+
+    if (normalizedType === "sale") {
+      finalPricePerUnit = Math.max(0, Math.round(normalizedValue));
+      unitDisc = originalPrice - finalPricePerUnit;
+    } else if (normalizedType === "percent") {
+      const clampedPercent = Math.min(100, normalizedValue);
+      unitDisc = Math.round((originalPrice * clampedPercent) / 100);
+      finalPricePerUnit = Math.max(0, originalPrice - unitDisc);
+    } else {
+      unitDisc = Math.min(originalPrice, Math.round(normalizedValue));
+      finalPricePerUnit = Math.max(0, originalPrice - unitDisc);
+    }
 
     setCart((prevCart) => {
       const existingIndex = prevCart.findIndex(
@@ -982,11 +1259,13 @@ export default function POSMahaManagement() {
             ...product,
             price: originalPrice,
             discountedPrice: finalPricePerUnit,
-            discountType: normalizedType,
-            discountValue: normalizedValue,
-            discountAmount: unitDisc,
-            itemDiscType: normalizedType,
-            itemDiscValue: normalizedValue,
+            promoDiscountType: matchedPromo ? normalizedType : null,
+            promoDiscountValue: matchedPromo ? normalizedValue : 0,
+            discountType: hasExplicitDiscount ? (discType === "rp" || discType === "nominal" ? "rp" : "percent") : "percent",
+            discountValue: hasExplicitDiscount ? (Number(discValue) || 0) : 0,
+            discountAmount: hasExplicitDiscount ? unitDisc : 0,
+            itemDiscType: hasExplicitDiscount ? (discType === "rp" || discType === "nominal" ? "rp" : "percent") : "percent",
+            itemDiscValue: hasExplicitDiscount ? (Number(discValue) || 0) : 0,
             part: cleanPart,
             color: cleanColor,
             selectedSize: cleanSize,
@@ -1313,6 +1592,30 @@ MAHA THE LABEL
     }
     return manualOutlet || "";
   }, [selectedOutlet, manualOutlet]);
+
+  const filteredStockProducts = useMemo(() => {
+    const q = manualStockSearch.trim().toLowerCase();
+    const cleanOutlet = targetManualOutlet.trim().toLowerCase();
+    if (!q || !cleanOutlet) return [];
+
+    return (products || [])
+      .filter((p) => {
+        const outletMatch =
+          (p.outlet_name || "").toString().trim().toLowerCase() === cleanOutlet;
+        if (!outletMatch) return false;
+
+        const item = String(p.Item || p.name || "").toLowerCase();
+        const part = String(p.Part || p.part || "").toLowerCase();
+        const color = String(p.Color || p.color || "").toLowerCase();
+        const size = String(p.Size || p.size || "").toLowerCase();
+        const sku = String(p.sku || p.SKU || "").toLowerCase();
+        const combined = `${item} ${part} ${color} ${size} ${sku}`;
+
+        // Mendukung pencarian multi-kata (misal ketik "bikini top red")
+        return q.split(/\s+/).every((word) => combined.includes(word));
+      })
+      .slice(0, 15);
+  }, [manualStockSearch, products, targetManualOutlet]);
 
   const matchedManualProduct = useMemo(() => {
     const cleanSku = manualSku.trim().toLowerCase();
@@ -1760,17 +2063,6 @@ MAHA THE LABEL
       };
     });
 
-    const grandTotal = safeSales.reduce((acc, curr) => acc + (Number(curr.total) || 0), 0);
-    const totalDiscountNominal = safeSales.reduce((acc, curr) => acc + (Number(curr.discount) || 0), 0);
-    
-    const cashTotal = safeSales
-      .filter(sale => sale.method?.toLowerCase() === 'cash')
-      .reduce((acc, curr) => acc + (Number(curr.total) || 0), 0);
-    
-    const cashlessTotal = safeSales
-      .filter(sale => sale.method?.toLowerCase() !== 'cash')
-      .reduce((acc, curr) => acc + (Number(curr.total) || 0), 0);
-
     const allRows = safeSales.flatMap(sale => {
       const saleGrossSubtotal = sale.items.reduce((acc: number, it: any) => {
         const q = Math.max(1, Number(it.qty || 1));
@@ -1778,7 +2070,7 @@ MAHA THE LABEL
         return acc + p * q;
       }, 0);
 
-      // 1. Hitung total diskon murni dari masing-masing item dulu
+      // 1. Hitung total diskon murni dari masing-masing item dulu (termasuk minus)
       const ownItemDiscounts = sale.items.map((it: any) => {
         const q = Math.max(1, Number(it.qty || 1));
         const p = Math.max(0, Number(it.Price ?? it.price ?? 0) || 0);
@@ -1794,35 +2086,37 @@ MAHA THE LABEL
             ? it.discountValue
             : (it.itemDiscValue ?? 0);
 
-        const nVal = Math.max(0, Number(parseFloat(String(rVal))) || 0);
+        const parsedVal = Number(parseFloat(String(rVal)));
+        const nVal = Number.isNaN(parsedVal) ? 0 : parsedVal;
 
         let perUnit = 0;
-        if (p > 0 && nVal > 0) {
+        if (p > 0 && nVal !== 0) {
           if (dType === "rp") {
             perUnit = Math.min(p, Math.round(nVal));
           } else {
-            perUnit = Math.round((p * Math.min(100, nVal)) / 100);
+            const clampedPercent = Math.min(100, nVal);
+            perUnit = Math.round((p * clampedPercent) / 100);
           }
         }
 
-        return nVal > 0
+        return nVal !== 0
           ? perUnit * q
-          : Math.max(0, gross - Number(it.discountedPrice ?? p) * q);
+          : (gross - Number(it.discountedPrice ?? p) * q);
       });
 
       const itemDiscountsTotal = ownItemDiscounts.reduce((acc: number, v: number) => acc + v, 0);
-      const actualGlobalDisc = Math.max(0, Number(sale.discount || 0) - itemDiscountsTotal);
+      const actualGlobalDisc = Number(sale.discount || 0) - itemDiscountsTotal;
 
       // 2. Tentukan persentase diskon global, lalu bagi rata ke jumlah item di transaksi ini
       let globalDiscountPct = 0;
-      if (sale.discountType === "percent" && Number(sale.discountValue) > 0) {
+      if (sale.discountType === "percent" && Number(sale.discountValue) !== 0) {
         globalDiscountPct = Math.min(100, Number(sale.discountValue));
-      } else if (actualGlobalDisc > 0 && saleGrossSubtotal > 0) {
+      } else if (actualGlobalDisc !== 0 && saleGrossSubtotal > 0) {
         globalDiscountPct = Math.min(100, (actualGlobalDisc / saleGrossSubtotal) * 100);
       }
 
       const sharedGlobalPctPerItem =
-        globalDiscountPct > 0 && sale.items.length > 0
+        globalDiscountPct !== 0 && sale.items.length > 0
           ? globalDiscountPct / sale.items.length
           : 0;
 
@@ -1841,38 +2135,35 @@ MAHA THE LABEL
             ? item.discountValue
             : (item.itemDiscValue ?? 0);
 
-        const numDiscVal = Math.max(0, Number(parseFloat(String(rawDiscVal))) || 0);
+        const parsedDiscVal = Number(parseFloat(String(rawDiscVal)));
+        const numDiscVal = Number.isNaN(parsedDiscVal) ? 0 : parsedDiscVal;
         const ownDiscNominal = ownItemDiscounts[idx] ?? 0;
 
-        // Persentase diskon milik item sendiri (jika item pakai persen)
+        // Persentase diskon milik item sendiri (mendukung nilai minus)
         const ownItemPct =
-          discType === "percent" && numDiscVal > 0
+          discType === "percent" && numDiscVal !== 0
             ? Math.min(100, numDiscVal)
-            : totalItemBeforeDisc > 0 && ownDiscNominal > 0
+            : totalItemBeforeDisc > 0 && ownDiscNominal !== 0
               ? (ownDiscNominal / totalItemBeforeDisc) * 100
               : 0;
 
         let totalDiscNominal = ownDiscNominal;
         let discPercentDisplay = "-";
 
-        if (sharedGlobalPctPerItem > 0) {
-          // Gabungkan persentase item sendiri + persentase diskon global yang dibagi rata
+        if (sharedGlobalPctPerItem !== 0) {
           const effectivePct = Math.min(100, ownItemPct + sharedGlobalPctPerItem);
-          totalDiscNominal = Math.min(
-            totalItemBeforeDisc,
-            Math.round((totalItemBeforeDisc * effectivePct) / 100)
-          );
-          discPercentDisplay = `${Number(effectivePct.toFixed(2))}%`;
+          totalDiscNominal = Math.round((totalItemBeforeDisc * effectivePct) / 100);
+          discPercentDisplay = effectivePct !== 0 ? `${Number(effectivePct.toFixed(2))}%` : "-";
         } else {
-          // Tanpa diskon global: pakai diskon item sendiri apa adanya
-          if (discType === "percent" && numDiscVal > 0) {
+          if (discType === "percent" && numDiscVal !== 0) {
             discPercentDisplay = `${numDiscVal}%`;
-          } else if (totalItemBeforeDisc > 0 && totalDiscNominal > 0) {
+          } else if (totalItemBeforeDisc > 0 && totalDiscNominal !== 0) {
             discPercentDisplay = `${Math.round((totalDiscNominal / totalItemBeforeDisc) * 100)}%`;
           }
         }
 
-        const totalItemFinal = Math.max(0, totalItemBeforeDisc - Math.round(totalDiscNominal));
+        // Jika totalDiscNominal minus (misal -10000), harga final otomatis ikut bertambah (+10000)
+        const totalItemFinal = totalItemBeforeDisc - Math.round(totalDiscNominal);
         const skuCode = (item.sku || item.SKU || "-").toString().trim() || "-";
 
         return {
@@ -1890,6 +2181,16 @@ MAHA THE LABEL
     });
 
     const totalQty = allRows.reduce((acc, row) => acc + row.qty, 0);
+    const totalDiscountNominal = allRows.reduce((acc, row) => acc + row.discNominal, 0);
+    const grandTotal = allRows.reduce((acc, row) => acc + row.finalPrice, 0);
+
+    const cashTotal = allRows
+      .filter(row => row.method?.toLowerCase() === 'cash')
+      .reduce((acc, row) => acc + row.finalPrice, 0);
+
+    const cashlessTotal = allRows
+      .filter(row => row.method?.toLowerCase() !== 'cash')
+      .reduce((acc, row) => acc + row.finalPrice, 0);
 
     const tableRowsHtml = allRows.map(row => `
       <tr>
@@ -2017,6 +2318,175 @@ MAHA THE LABEL
     `);
     printWindow.document.close();
     printWindow.print();
+  };
+
+  // Form state program sale
+  const [promoName, setPromoName] = useState("");
+  const [promoStartDate, setPromoStartDate] = useState("");
+  const [promoEndDate, setPromoEndDate] = useState("");
+  const [promoDiscType, setPromoDiscType] = useState<PromoDiscountType>("percent");
+  const [promoDiscValue, setPromoDiscValue] = useState("20");
+  const [promoTargetType, setPromoTargetType] = useState<SaleTargetType>("category");
+  const [selectedPromoSkus, setSelectedPromoSkus] = useState<string[]>([]);
+  const [selectedPromoItems, setSelectedPromoItems] = useState<string[]>([]);
+  const [selectedPromoCategories, setSelectedPromoCategories] = useState<string[]>([]);
+  const [promoOutlets, setPromoOutlets] = useState<string[]>(["ALL"]);
+  const [promoTargetSearch, setPromoTargetSearch] = useState("");
+
+  const fetchSalePromotions = async () => {
+    setLoadingPromotions(true);
+    try {
+      const { data, error } = await supabase
+        .from("sale_promotions")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (error) throw error;
+      setSalePromotions(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error("Gagal memuat program sale:", err);
+    } finally {
+      setLoadingPromotions(false);
+    }
+  };
+
+  const renderPromoTargetSearchInput = (placeholder: string) => {
+    const query = promoTargetSearch.trim().toLowerCase();
+    return (
+      <div className="relative mb-2">
+        <Search
+          size={14}
+          className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+        />
+        <input
+          type="text"
+          value={promoTargetSearch}
+          onChange={(e) => setPromoTargetSearch(e.target.value)}
+          placeholder={placeholder}
+          className="w-full bg-slate-900 border border-slate-700 focus:border-blue-500 rounded-xl pl-8 pr-8 py-1.5 text-xs text-white outline-none"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setPromoTargetSearch("")}
+            title="Hapus pencarian"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+          >
+            <X size={13} />
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  useEffect(() => {
+    fetchSalePromotions();
+  }, []);
+
+  const uniqueItemNames = useMemo(() => {
+    const set = new Set<string>();
+    (products || []).forEach((p: any) => {
+      const name = String(p?.Item || p?.item || p?.name || "").trim();
+      if (name) set.add(name);
+    });
+    return Array.from(set).sort();
+  }, [products]);
+
+  const uniqueCategories = useMemo(() => {
+    const set = new Set<string>();
+    (products || []).forEach((p: any) => {
+      const cat = String(p?.category || p?.Category || "").trim();
+      if (cat) set.add(cat);
+    });
+    return Array.from(set).sort();
+  }, [products]);
+
+  const handleSavePromotion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isManager) {
+      alert("Hanya Manager yang dapat mengelola program sale.");
+      return;
+    }
+    if (!promoName.trim() || !promoStartDate) {
+      alert("Lengkapi nama program dan tanggal mulai.");
+      return;
+    }
+
+    if (promoEndDate && promoEndDate < promoStartDate) {
+      alert("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
+      return;
+    }
+
+    const [selectedPromoItemPartColors, setSelectedPromoItemPartColors] = useState<string[]>([]);
+
+    const numVal = Number(parseFloat(promoDiscValue));
+    if (Number.isNaN(numVal) || numVal === 0) {
+      alert("Masukkan nilai diskon yang valid.");
+      return;
+    }
+
+    if (promoTargetType === "sku" && selectedPromoSkus.length === 0) {
+      alert("Pilih minimal 1 SKU.");
+      return;
+    }
+    if (promoTargetType === "item" && selectedPromoItems.length === 0) {
+      alert("Pilih minimal 1 Item.");
+      return;
+    }
+    if (promoTargetType === "category" && selectedPromoCategories.length === 0) {
+      alert("Pilih minimal 1 Kategori.");
+      return;
+    }
+    if (promoTargetType === "item_part_color" && selectedPromoItemPartColors.length === 0) {
+      alert("Pilih minimal 1 kombinasi Item + Part + Color.");
+      return;
+    }
+
+    const payload = {
+      name: promoName.trim(),
+      start_date: promoStartDate,
+      end_date: promoEndDate ? promoEndDate : null,
+      discount_type: promoDiscType,
+      discount_value: numVal,
+      target_type: promoTargetType,
+      skus: promoTargetType === "sku" ? selectedPromoSkus : [],
+      items: promoTargetType === "item" ? selectedPromoItems : [],
+      item_part_color: promoTargetType === "item_part_color" ? selectedPromoItemPartColors : [],
+      categories: promoTargetType === "category" ? selectedPromoCategories : [],
+      outlets: promoOutlets.length > 0 ? promoOutlets : ["ALL"],
+      is_active: true,
+    };
+
+    const { error } = await supabase.from("sale_promotions").insert([payload]);
+    if (error) {
+      alert(`Gagal menyimpan program sale: ${error.message}`);
+      return;
+    }
+
+    setPromoName("");
+    setPromoStartDate("");
+    setPromoEndDate("");
+    setPromoDiscValue("10");
+    setSelectedPromoSkus([]);
+    setSelectedPromoItems([]);
+    setSelectedPromoCategories([]);
+    fetchSalePromotions();
+  };
+
+  const handleTogglePromotionActive = async (promo: SalePromotion) => {
+    if (!isManager) return;
+    const { error } = await supabase
+      .from("sale_promotions")
+      .update({ is_active: !promo.is_active })
+      .eq("id", promo.id);
+
+    if (!error) fetchSalePromotions();
+  };
+
+  const handleDeletePromotion = async (id: string) => {
+    if (!isManager) return;
+    const { error } = await supabase.from("sale_promotions").delete().eq("id", id);
+    if (!error) fetchSalePromotions();
   };
 
   const handleLogin = async () => {
@@ -2153,6 +2623,7 @@ MAHA THE LABEL
              <>
                <button onClick={() => setActiveTab("inventory")} className={`w-full flex items-center gap-4 p-4 rounded-2xl transition-all ${activeTab === 'inventory' ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-500'}`}><Package size={20}/><span className="hidden md:block font-bold text-sm">Inventory</span></button>
                <button onClick={() => setActiveTab("reports")} className={`w-full flex items-center gap-4 p-4 rounded-2xl transition-all ${activeTab === 'reports' ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-500'}`}><BarChart3 size={20}/><span className="hidden md:block font-bold text-sm">Reports</span></button>
+               <button onClick={() => setActiveTab("promotion")} className={`w-full flex items-center gap-4 p-4 rounded-2xl transition-all ${activeTab === 'promotion' ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-500'}`}><Package size={20}/><span className="hidden md:block font-bold text-sm">Promotion</span></button>
                <button onClick={() => setActiveTab("users")} className={`w-full flex items-center gap-4 p-4 rounded-2xl transition-all ${activeTab === 'users' ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-500'}`}><Users size={20}/><span className="hidden md:block font-bold text-sm">Staff</span></button>
                <button onClick={() => setActiveTab("settings")} className={`w-full flex items-center gap-4 p-4 rounded-2xl transition-all ${activeTab === 'settings' ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-500'}`}><Settings size={20}/><span className="hidden md:block font-bold text-sm">Settings</span></button>
              </>
@@ -2274,6 +2745,32 @@ MAHA THE LABEL
                   {Object.values(groupedProducts).map((group, index) => {
                     const displayItem = Array.isArray(group) ? group[0] : group;
                     const skuCode = displayItem?.sku || displayItem?.SKU || "";
+                    const unitPrice = parseInt(displayItem?.Price || displayItem?.price || 0) || 0;
+
+                    // Cek promo pada displayItem atau salah satu varian di dalam group
+                    let activePromo = getActivePromotionForProduct(displayItem, salePromotions, activeOutlet);
+                    if (!activePromo && Array.isArray(group)) {
+                      for (const variant of group) {
+                        const found = getActivePromotionForProduct(variant, salePromotions, activeOutlet);
+                        if (found) {
+                          activePromo = found;
+                          break;
+                        }
+                      }
+                    }
+
+                    let promoFinalPrice = unitPrice;
+                    if (activePromo) {
+                      const discVal = Number(activePromo.discount_value) || 0;
+                      if (activePromo.discount_type === "percent") {
+                        promoFinalPrice = Math.max(
+                          0,
+                          unitPrice - Math.round((unitPrice * Math.min(100, discVal)) / 100)
+                        );
+                      } else {
+                        promoFinalPrice = Math.max(0, unitPrice - Math.min(unitPrice, Math.round(discVal)));
+                      }
+                    }
 
                     return (
                       <div
@@ -2293,7 +2790,22 @@ MAHA THE LABEL
                           )}
                         </div>
 
-                        <div className="space-y-1 mt-1">
+                        {/* Badge Program Sale aktif */}
+                        {activePromo && (
+                          <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                            <span className="bg-amber-500 text-slate-950 text-[10px] font-black uppercase px-2 py-0.5 rounded-full">
+                              SALE{" "}
+                              {activePromo.discount_type === "percent"
+                                ? `-${activePromo.discount_value}%`
+                                : `-Rp ${Number(activePromo.discount_value).toLocaleString()}`}
+                            </span>
+                            <span className="text-[10px] text-amber-300 font-semibold truncate">
+                              {activePromo.name}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="space-y-1 mt-1.5">
                           <div className="flex gap-2">
                             <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full uppercase">
                               {displayItem.Part || displayItem.part}
@@ -2302,9 +2814,21 @@ MAHA THE LABEL
                               {displayItem.Color || displayItem.color}
                             </span>
                           </div>
-                          <p className="text-blue-500 font-black text-xs pt-2">
-                            Rp {parseInt(displayItem.Price || displayItem.price || 0).toLocaleString()}
-                          </p>
+
+                          {activePromo ? (
+                            <div className="pt-2 flex items-baseline gap-2">
+                              <p className="text-emerald-400 font-black text-xs">
+                                Rp {promoFinalPrice.toLocaleString()}
+                              </p>
+                              <p className="text-slate-500 line-through text-[10px]">
+                                Rp {unitPrice.toLocaleString()}
+                              </p>
+                            </div>
+                          ) : (
+                            <p className="text-blue-500 font-black text-xs pt-2">
+                              Rp {unitPrice.toLocaleString()}
+                            </p>
+                          )}
                         </div>
                       </div>
                     );
@@ -2400,19 +2924,19 @@ MAHA THE LABEL
                       <div className="flex items-center justify-between text-xs mt-1.5">
                         <span className="text-slate-400">
                           {item.qty} x Rp {getItemFinalUnitPrice(item).toLocaleString()}
+                          {getItemFinalUnitPrice(item) < getItemUnitPrice(item) && (
+                            <span className="line-through text-slate-500 ml-1.5">
+                              Rp {getItemUnitPrice(item).toLocaleString()}
+                            </span>
+                          )}
                           {getItemDiscountAmountPerUnit(item) > 0 && (
-                            <>
-                              <span className="line-through text-slate-500 ml-1.5">
-                                Rp {getItemUnitPrice(item).toLocaleString()}
-                              </span>
-                              <span className="text-amber-400 text-[10px] ml-1">
-                                (-
-                                {getItemDiscountType(item) === "percent"
-                                  ? `${getItemDiscountValue(item)}%`
-                                  : `Rp ${getItemDiscountAmountPerUnit(item).toLocaleString()}`}
-                                )
-                              </span>
-                            </>
+                            <span className="text-amber-400 text-[10px] ml-1">
+                              (-
+                              {getItemDiscountType(item) === "percent"
+                                ? `${getItemDiscountValue(item)}%`
+                                : `Rp ${getItemDiscountAmountPerUnit(item).toLocaleString()}`}
+                              )
+                            </span>
                           )}
                         </span>
                         <span className="font-black text-emerald-400">
@@ -2420,15 +2944,16 @@ MAHA THE LABEL
                         </span>
                       </div>
 
+                      {/* Harga satuan & coret di cart */}
                       <div className="flex items-start justify-between gap-2 mt-2">
                         <div className="text-left">
-                          {item.itemDiscValue > 0 && (
+                          {getItemDiscountAmountPerUnit(item) !== 0 && (
                             <p className="text-[10px] text-red-400 line-through">
-                              Rp {Number(item.price).toLocaleString()}
+                              Rp {getItemUnitPrice(item).toLocaleString()}
                             </p>
                           )}
                           <p className="font-black text-blue-500">
-                            Rp {Number(item.discountedPrice || item.price).toLocaleString()}
+                            Rp {getItemFinalUnitPrice(item).toLocaleString()}
                           </p>
                         </div>
 
@@ -2562,7 +3087,8 @@ MAHA THE LABEL
                       )}
                     </div>
 
-                    <div className="col-span-2 space-y-1.5">
+                    <div className="col-span-2 space-y-2">
+                      {/* 1. Input atau Scan SKU di paling atas */}
                       <div className="flex gap-2">
                         <input
                           placeholder="Input atau scan SKU Barcode (contoh: 1M00809RED)"
@@ -2584,6 +3110,89 @@ MAHA THE LABEL
                           <span>Scan</span>
                         </button>
                       </div>
+
+                      {/* 2. Pencarian manual berdasarkan Item, Part, Color, atau Size di bawah SKU (mode Tambah Stok) */}
+                      {inventoryMode === "stock" && (
+                        <div className="relative space-y-1.5">
+                          <div className="relative">
+                            <Search
+                              size={14}
+                              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                            />
+                            <input
+                              type="text"
+                              placeholder={
+                                targetManualOutlet
+                                  ? `Cari Item, Part, Color, atau Size di ${targetManualOutlet}...`
+                                  : "Pilih cabang tujuan terlebih dahulu..."
+                              }
+                              disabled={!targetManualOutlet}
+                              value={manualStockSearch}
+                              onChange={(e) => setManualStockSearch(e.target.value)}
+                              className="w-full bg-[#0f172a] border border-slate-700 focus:border-emerald-500 disabled:opacity-50 pl-9 pr-8 py-3 rounded-xl text-xs text-white outline-none"
+                            />
+                            {manualStockSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setManualStockSearch("")}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                                title="Hapus pencarian"
+                              >
+                                <X size={14} />
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Daftar Pilihan Produk yang Cocok */}
+                          {manualStockSearch.trim() !== "" && (
+                            <div className="max-h-48 overflow-y-auto bg-[#0f172a] border border-slate-700 rounded-xl divide-y divide-slate-800 shadow-lg">
+                              {filteredStockProducts.length > 0 ? (
+                                filteredStockProducts.map((p: any, idx: number) => {
+                                  const skuVal = String(p.sku || p.SKU || "").trim();
+                                  const isSelected =
+                                    skuVal.toLowerCase() === manualSku.trim().toLowerCase();
+
+                                  return (
+                                    <button
+                                      key={`${p.id || skuVal}-${idx}`}
+                                      type="button"
+                                      onClick={() => {
+                                        setManualSku(skuVal);
+                                        setManualStockSearch("");
+                                      }}
+                                      className={`w-full text-left px-3 py-2.5 text-xs flex items-center justify-between gap-2 transition-colors ${
+                                        isSelected
+                                          ? "bg-emerald-600/20 text-emerald-300"
+                                          : "hover:bg-slate-800/90 text-slate-200"
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="font-bold uppercase truncate">
+                                          {p.Item || p.name}{" "}
+                                          <span className="text-slate-400 font-normal">
+                                            ({p.Part || "-"} • {p.Color || "-"} • {p.Size || "-"})
+                                          </span>
+                                        </p>
+                                        <p className="text-[10px] font-mono text-slate-400">
+                                          SKU: {skuVal || "-"}
+                                        </p>
+                                      </div>
+                                      <span className="text-[10px] font-bold text-emerald-400 shrink-0">
+                                        Stok: {parseInt(p.Total || 0, 10)}
+                                      </span>
+                                    </button>
+                                  );
+                                })
+                              ) : (
+                                <div className="px-3 py-2.5 text-[11px] text-slate-400">
+                                  Produk tidak ditemukan di cabang{" "}
+                                  <strong className="text-slate-200">{targetManualOutlet}</strong>.
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {inventoryMode === "product" && matchedManualProduct && (
                         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-300 text-[11px] flex items-center justify-between gap-2">
@@ -2945,6 +3554,344 @@ MAHA THE LABEL
                     )}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'promotion' && isManager && (
+            <div className="space-y-6">
+              <form
+                onSubmit={handleSavePromotion}
+                className="bg-slate-800/60 border border-slate-700 rounded-2xl p-5 space-y-4"
+              >
+                <h3 className="text-sm font-black uppercase tracking-wider text-white">
+                  Buat Program Sale Baru
+                </h3>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Nama Program</label>
+                    <input
+                      type="text"
+                      value={promoName}
+                      onChange={(e) => setPromoName(e.target.value)}
+                      placeholder="Contoh: Year End Sale"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Tanggal Mulai</label>
+                    <input
+                      type="date"
+                      value={promoStartDate}
+                      onChange={(e) => setPromoStartDate(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Tanggal Selesai <span className="text-slate-500">(Kosongkan = Seterusnya)</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={promoEndDate}
+                      onChange={(e) => setPromoEndDate(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Tipe Diskon</label>
+                    <select
+                      value={promoDiscType}
+                      onChange={(e) => setPromoDiscType(e.target.value as PromoDiscountType)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    >
+                      <option value="percent">Persen (%)</option>
+                      <option value="rp">Nominal (Rp)</option>
+                      <option value="sale">Harga Sale (Rp)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      {promoDiscType === "sale" ? "Harga Sale (Rp)" : "Nilai Diskon"}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={promoDiscValue}
+                      onChange={(e) => setPromoDiscValue(e.target.value)}
+                      placeholder={
+                        promoDiscType === "percent"
+                          ? "Contoh: 15"
+                          : promoDiscType === "sale"
+                            ? "Contoh: 125000"
+                            : "Contoh: 25000"
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-amber-300 font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Target Berdasarkan</label>
+                    <select
+                      value={promoTargetType}
+                      onChange={(e) => setPromoTargetType(e.target.value as SaleTargetType)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    >
+                      <option value="category">By Category</option>
+                      <option value="item">By Item</option>
+                      <option value="sku">By SKU</option>
+                      <option value="item_part_color">By Item + Part + Color</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Pilihan Target sesuai target_type */}
+                {promoTargetType === "category" && (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1.5">Pilih Kategori</label>
+                    {renderPromoTargetSearchInput("Cari kategori...")}
+                    <div className="flex flex-wrap gap-2">
+                      {uniqueCategories
+                        .filter((cat) =>
+                          !promoTargetSearch.trim()
+                            ? true
+                            : cat.toLowerCase().includes(promoTargetSearch.trim().toLowerCase())
+                        )
+                        .map((cat) => {
+                          const active = selectedPromoCategories.includes(cat);
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() =>
+                                setSelectedPromoCategories((prev) =>
+                                  active ? prev.filter((x) => x !== cat) : [...prev, cat]
+                                )
+                              }
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                                active
+                                  ? "bg-blue-600 border-blue-500 text-white"
+                                  : "bg-slate-900 border-slate-700 text-slate-300"
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+
+                {promoTargetType === "item" && (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1.5">Pilih Item</label>
+                    {renderPromoTargetSearchInput("Cari nama item...")}
+                    <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto p-2 bg-slate-900/70 rounded-xl border border-slate-700">
+                      {uniqueItemNames
+                        .filter((itemName) =>
+                          !promoTargetSearch.trim()
+                            ? true
+                            : itemName.toLowerCase().includes(promoTargetSearch.trim().toLowerCase())
+                        )
+                        .map((itemName) => {
+                          const active = selectedPromoItems.includes(itemName);
+                          return (
+                            <button
+                              key={itemName}
+                              type="button"
+                              onClick={() =>
+                                setSelectedPromoItems((prev) =>
+                                  active ? prev.filter((x) => x !== itemName) : [...prev, itemName]
+                                )
+                              }
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                                active
+                                  ? "bg-blue-600 border-blue-500 text-white"
+                                  : "bg-slate-800 border-slate-700 text-slate-300"
+                              }`}
+                            >
+                              {itemName}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+
+                {promoTargetType === "sku" && (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1.5">Pilih SKU</label>
+                    {renderPromoTargetSearchInput("Cari SKU atau nama item...")}
+                    <div className="flex flex-wrap gap-2 max-h-44 overflow-y-auto p-2 bg-slate-900/70 rounded-xl border border-slate-700">
+                      {(products || []).map((p: any, i: number) => {
+                        const skuVal = String(p?.sku || p?.SKU || "").trim();
+                        if (!skuVal) return null;
+                        const itemLabel = String(p?.Item || p?.item || p?.name || "");
+                        const q = promoTargetSearch.trim().toLowerCase();
+                        if (q && !skuVal.toLowerCase().includes(q) && !itemLabel.toLowerCase().includes(q)) {
+                          return null;
+                        }
+                        const active = selectedPromoSkus.includes(skuVal);
+                        return (
+                          <button
+                            key={`${skuVal}-${i}`}
+                            type="button"
+                            onClick={() =>
+                              setSelectedPromoSkus((prev) =>
+                                active ? prev.filter((x) => x !== skuVal) : [...prev, skuVal]
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
+                              active
+                                ? "bg-blue-600 border-blue-500 text-white"
+                                : "bg-slate-800 border-slate-700 text-slate-300"
+                            }`}
+                          >
+                            {skuVal} - {itemLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {promoTargetType === "item_part_color" && (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1.5">
+                      Pilih Gabungan Item + Part + Color
+                    </label>
+                    {renderPromoTargetSearchInput("Cari item, part, atau color...")}
+                    <div className="flex flex-wrap gap-2 max-h-44 overflow-y-auto p-2 bg-slate-900/70 rounded-xl border border-slate-700">
+                      {uniqueItemPartColors
+                        .filter((comboKey) =>
+                          !promoTargetSearch.trim()
+                            ? true
+                            : comboKey.toLowerCase().includes(promoTargetSearch.trim().toLowerCase())
+                        )
+                        .map((comboKey) => {
+                          const active = selectedPromoItemPartColors.includes(comboKey);
+                          return (
+                            <button
+                              key={comboKey}
+                              type="button"
+                              onClick={() =>
+                                setSelectedPromoItemPartColors((prev) =>
+                                  active ? prev.filter((x) => x !== comboKey) : [...prev, comboKey]
+                                )
+                              }
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                                active
+                                  ? "bg-blue-600 border-blue-500 text-white"
+                                  : "bg-slate-800 border-slate-700 text-slate-300"
+                              }`}
+                            >
+                              {comboKey}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </form>
+
+              {/* Daftar Program Sale */}
+              <div className="bg-slate-800/60 border border-slate-700 rounded-2xl p-5 space-y-3">
+                <h3 className="text-sm font-black uppercase tracking-wider text-white">
+                  Daftar Program Sale
+                </h3>
+
+                {loadingPromotions ? (
+                  <p className="text-xs text-slate-400">Memuat data...</p>
+                ) : salePromotions.length === 0 ? (
+                  <p className="text-xs text-slate-400">Belum ada program sale tersimpan.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {salePromotions.map((promo) => {
+                      const runningNow = isPromotionActiveOnDate(promo);
+                      const targets =
+                        promo.target_type === "sku"
+                          ? promo.skus
+                          : promo.target_type === "item"
+                            ? promo.items
+                            : promo.target_type === "item_part_color"
+                              ? promo.item_part_color
+                              : promo.categories;
+
+                      return (
+                        <div
+                          key={promo.id}
+                          className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/80 border border-slate-700/80 rounded-xl p-3.5"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-bold text-white">{promo.name}</span>
+                              <span
+                                className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                  runningNow
+                                    ? "bg-emerald-500/20 text-emerald-400"
+                                    : !promo.is_active
+                                      ? "bg-amber-500/20 text-amber-300"
+                                      : "bg-slate-700 text-slate-300"
+                                }`}
+                              >
+                                {runningNow ? "AKTIF" : !promo.is_active ? "PAUSED" : "DI LUAR PERIODE"}
+                              </span>
+                            </div>
+
+                            <p className="text-xs text-slate-400">
+                              Periode: <strong className="text-slate-200">{promo.start_date}</strong> s/d{" "}
+                              <strong className="text-slate-200">
+                                {promo.end_date ? promo.end_date : "Seterusnya"}
+                              </strong>{" "}
+                              • Diskon:{" "}
+                              <strong className="text-amber-300">
+                                {promo.discount_type === "percent"
+                                  ? `${promo.discount_value}%`
+                                  : promo.discount_type === "sale"
+                                    ? `Harga Sale Rp ${Number(promo.discount_value).toLocaleString("id-ID")}`
+                                    : `Rp ${Number(promo.discount_value).toLocaleString("id-ID")}`}
+                              </strong>
+                            </p>
+
+                            <p className="text-[11px] text-slate-400">
+                              Target ({promo.target_type.toUpperCase()}):{" "}
+                              <span className="text-slate-200">{(targets || []).join(", ") || "-"}</span>
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePromotionActive(promo)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                                promo.is_active
+                                  ? "border-amber-500/50 text-amber-300 hover:bg-amber-500/10"
+                                  : "border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/10"
+                              }`}
+                            >
+                              {promo.is_active ? "Pause" : "Resume"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePromotion(promo.id)}
+                              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -3430,12 +4377,12 @@ MAHA THE LABEL
                       }
 
                       addToCart(
-                        variant, 
-                        variant.Part || variant.part || "", 
-                        variant.Color || variant.color || "", 
-                        variant.Size || variant.size || "", 
-                        itemDiscType, 
-                        itemDiscValue 
+                        variant,
+                        variant.Part || variant.part || "",
+                        variant.Color || variant.color || "",
+                        variant.Size || variant.size || "",
+                        itemDiscValue !== 0 ? itemDiscType : undefined,
+                        itemDiscValue !== 0 ? itemDiscValue : undefined
                       );
 
                       setItemDiscValue(0);
