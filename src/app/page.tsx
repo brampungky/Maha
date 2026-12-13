@@ -2069,106 +2069,60 @@ MAHA THE LABEL
     });
 
     const allRows = safeSales.flatMap(sale => {
-      const saleGrossSubtotal = sale.items.reduce((acc: number, it: any) => {
-        const q = Math.max(1, Number(it.qty || 1));
-        const p = Math.max(0, Number(it.Price ?? it.price ?? 0) || 0);
-        return acc + p * q;
-      }, 0);
-
-      // 1. Hitung total diskon murni dari masing-masing item dulu (termasuk minus)
-      const ownItemDiscounts = sale.items.map((it: any) => {
-        const q = Math.max(1, Number(it.qty || 1));
-        const p = Math.max(0, Number(it.Price ?? it.price ?? 0) || 0);
-        const gross = p * q;
-
-        const dType =
-          it.discountType === "rp" || it.itemDiscType === "rp" || it.itemDiscType === "nominal"
-            ? "rp"
-            : "percent";
-
-        const rVal =
-          it.discountValue !== undefined && it.discountValue !== null
-            ? it.discountValue
-            : (it.itemDiscValue ?? 0);
-
-        const parsedVal = Number(parseFloat(String(rVal)));
-        const nVal = Number.isNaN(parsedVal) ? 0 : parsedVal;
-
-        let perUnit = 0;
-        if (p > 0 && nVal !== 0) {
-          if (dType === "rp") {
-            perUnit = Math.min(p, Math.round(nVal));
-          } else {
-            const clampedPercent = Math.min(100, nVal);
-            perUnit = Math.round((p * clampedPercent) / 100);
-          }
-        }
-
-        return nVal !== 0
-          ? perUnit * q
-          : (gross - Number(it.discountedPrice ?? p) * q);
-      });
-
-      const itemDiscountsTotal = ownItemDiscounts.reduce((acc: number, v: number) => acc + v, 0);
-      const actualGlobalDisc = Number(sale.discount || 0) - itemDiscountsTotal;
-
-      // 2. Tentukan persentase diskon global, lalu bagi rata ke jumlah item di transaksi ini
-      let globalDiscountPct = 0;
-      if (sale.discountType === "percent" && Number(sale.discountValue) !== 0) {
-        globalDiscountPct = Math.min(100, Number(sale.discountValue));
-      } else if (actualGlobalDisc !== 0 && saleGrossSubtotal > 0) {
-        globalDiscountPct = Math.min(100, (actualGlobalDisc / saleGrossSubtotal) * 100);
-      }
-
-      const sharedGlobalPctPerItem =
-        globalDiscountPct !== 0 && sale.items.length > 0
-          ? globalDiscountPct / sale.items.length
-          : 0;
-
-      return sale.items.map((item: any, idx: number) => {
+      return sale.items.map((item: any) => {
         const itemQty = Math.max(1, Number(item.qty || 1));
         const unitPrice = Math.max(0, Number(item.Price ?? item.price ?? 0) || 0);
         const totalItemBeforeDisc = unitPrice * itemQty;
 
-        const discType =
-          item.discountType === "rp" || item.itemDiscType === "rp" || item.itemDiscType === "nominal"
+        // Harga per pcs setelah program sale (jika ada discountedPrice yang valid)
+        const hasSalePrice =
+          item.discountedPrice !== undefined &&
+          item.discountedPrice !== null &&
+          !Number.isNaN(Number(item.discountedPrice));
+        const afterSaleUnitPrice = hasSalePrice
+          ? Math.max(0, Number(item.discountedPrice) || 0)
+          : unitPrice;
+        const totalAfterSale = afterSaleUnitPrice * itemQty;
+
+        // Diskon manual per item (di luar program sale)
+        const manualType =
+          item.itemDiscType === "rp" ||
+          item.itemDiscType === "nominal" ||
+          item.discountType === "rp" ||
+          item.discountType === "nominal"
             ? "rp"
             : "percent";
 
-        const rawDiscVal =
-          item.discountValue !== undefined && item.discountValue !== null
-            ? item.discountValue
-            : (item.itemDiscValue ?? 0);
+        const rawManualVal =
+          item.itemDiscValue !== undefined && item.itemDiscValue !== null
+            ? item.itemDiscValue
+            : (item.discountValue ?? 0);
 
-        const parsedDiscVal = Number(parseFloat(String(rawDiscVal)));
-        const numDiscVal = Number.isNaN(parsedDiscVal) ? 0 : parsedDiscVal;
-        const ownDiscNominal = ownItemDiscounts[idx] ?? 0;
+        const parsedManualVal = Number(parseFloat(String(rawManualVal)));
+        const manualVal = Number.isNaN(parsedManualVal) ? 0 : parsedManualVal;
 
-        // Persentase diskon milik item sendiri (mendukung nilai minus)
-        const ownItemPct =
-          discType === "percent" && numDiscVal !== 0
-            ? Math.min(100, numDiscVal)
-            : totalItemBeforeDisc > 0 && ownDiscNominal !== 0
-              ? (ownDiscNominal / totalItemBeforeDisc) * 100
-              : 0;
-
-        let totalDiscNominal = ownDiscNominal;
-        let discPercentDisplay = "-";
-
-        if (sharedGlobalPctPerItem !== 0) {
-          const effectivePct = Math.min(100, ownItemPct + sharedGlobalPctPerItem);
-          totalDiscNominal = Math.round((totalItemBeforeDisc * effectivePct) / 100);
-          discPercentDisplay = effectivePct !== 0 ? `${Number(effectivePct.toFixed(2))}%` : "-";
-        } else {
-          if (discType === "percent" && numDiscVal !== 0) {
-            discPercentDisplay = `${numDiscVal}%`;
-          } else if (totalItemBeforeDisc > 0 && totalDiscNominal !== 0) {
-            discPercentDisplay = `${Math.round((totalDiscNominal / totalItemBeforeDisc) * 100)}%`;
+        let manualDiscPerUnit = 0;
+        if (afterSaleUnitPrice > 0 && manualVal !== 0) {
+          if (manualType === "rp") {
+            manualDiscPerUnit = Math.round(manualVal);
+          } else {
+            const clampedPct = Math.min(100, manualVal);
+            manualDiscPerUnit = Math.round((afterSaleUnitPrice * clampedPct) / 100);
           }
         }
 
-        // Jika totalDiscNominal minus (misal -10000), harga final otomatis ikut bertambah (+10000)
-        const totalItemFinal = totalItemBeforeDisc - Math.round(totalDiscNominal);
+        const totalManualDisc = manualDiscPerUnit * itemQty;
+        const totalItemFinal = Math.max(0, Math.round(totalAfterSale - totalManualDisc));
+        const totalDiscNominal = Math.round(totalItemBeforeDisc - totalItemFinal);
+
+        let discPercentDisplay = "-";
+        if (totalItemBeforeDisc > 0 && totalDiscNominal !== 0) {
+          const pct = (totalDiscNominal / totalItemBeforeDisc) * 100;
+          discPercentDisplay = Number.isInteger(Number(pct.toFixed(2)))
+            ? `${Math.round(pct)}%`
+            : `${Number(pct.toFixed(2))}%`;
+        }
+
         const skuCode = (item.sku || item.SKU || "-").toString().trim() || "-";
 
         return {
@@ -2178,8 +2132,8 @@ MAHA THE LABEL
           sku: skuCode,
           fullItemName: `${item.Item || item.name || "-"} ${item.part || "-"} ${item.color || "-"} (${item.selectedSize || item.size || "-"})`,
           discPersen: discPercentDisplay,
-          discNominal: Math.round(totalDiscNominal),
-          finalPrice: Math.round(totalItemFinal),
+          discNominal: totalDiscNominal,
+          finalPrice: totalItemFinal,
           method: sale.method,
         };
       });
