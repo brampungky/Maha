@@ -517,7 +517,7 @@ export default function POSMahaManagement() {
       }
 
       if (dateRange === 'custom') {
-        if (!customStart || !customEnd) return true;
+        if (!customStart || !customEnd) return false;
         const start = new Date(customStart);
         const end = new Date(customEnd);
         start.setHours(0, 0, 0, 0);
@@ -525,7 +525,7 @@ export default function POSMahaManagement() {
         return saleDateObj >= start && saleDateObj <= end;
       }
 
-      return true;
+      return false;
     });
   };
 
@@ -2205,7 +2205,7 @@ MAHA THE LABEL
       </tr>
     `).join('');
     
-    let periodText = "Semua";
+    let periodText = "";
 
     if (dateRange === 'daily' || dateRange === 'today') {
       const todayFormatted = formatDateWithOrdinal(new Date());
@@ -2214,8 +2214,6 @@ MAHA THE LABEL
       const startFormatted = formatDateWithOrdinal(customStart);
       const endFormatted = formatDateWithOrdinal(customEnd);
       periodText = `${startFormatted} - ${endFormatted}`;
-    } else if (dateRange === 'all') {
-      periodText = "Semua";
     } else if (safeSales && safeSales.length > 0) {
       const dates = safeSales.map(s => s.created_at || s.date_raw || s.date).filter(Boolean);
       if (dates.length > 0) {
@@ -3378,7 +3376,7 @@ MAHA THE LABEL
                 <div className="space-y-2">
                   <h3 className="text-white font-black uppercase tracking-widest text-[10px] opacity-50">Filter Periode</h3>
                   <div className="flex gap-2">
-                    {['all', 'daily', 'monthly', 'custom'].map((type) => (
+                    {['daily', 'monthly', 'custom'].map((type) => (
                       <button
                         key={type}
                         onClick={() => setDateRange(type)}
@@ -3386,7 +3384,7 @@ MAHA THE LABEL
                           dateRange === type ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
                         }`}
                       >
-                        {type === 'all' ? 'Semua' : type === 'daily' ? 'Hari Ini' : type === 'monthly' ? 'Bulan Ini' : 'Custom'}
+                        {type === 'daily' ? 'Hari Ini' : type === 'monthly' ? 'Bulan Ini' : 'Custom'}
                       </button>
                     ))}
                   </div>
