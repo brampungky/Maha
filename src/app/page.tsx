@@ -135,18 +135,23 @@ export default function POSMahaManagement() {
 
   const calculateItemDiscountTotal = (
     item: any,
-    nextType?: "rp" | "percent",
+    nextType?: PromoDiscountType,
     nextRawVal?: string | number
   ) => {
     const basePrice = getItemBaseOrPromoPrice(item);
     const qty = Math.max(0, Number(item.qty || item.quantity || 1) || 0);
-    const type = nextType ?? getItemDiscountType(item);
+    const type: PromoDiscountType = nextType ?? getItemDiscountType(item);
     const rawVal = nextRawVal !== undefined ? nextRawVal : getItemDiscountValue(item);
 
     if (rawVal === "" || rawVal === "-") return 0;
 
     const numVal = Number(parseFloat(String(rawVal)));
     if (Number.isNaN(numVal) || basePrice === 0 || qty === 0 || numVal === 0) return 0;
+
+    if (type === "sale") {
+      const salePrice = Math.max(0, Math.round(numVal));
+      return (basePrice - salePrice) * qty;
+    }
 
     if (type === "percent") {
       const clampedPercent = Math.min(100, numVal);
