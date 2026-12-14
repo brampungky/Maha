@@ -1834,58 +1834,83 @@ MAHA THE LABEL
         }
         const safeItems = Array.isArray(rawItems) ? rawItems : [];
 
-        const saleGrossSubtotal = safeItems.reduce((acc: number, it: any) => {
-          const q = Math.max(1, Number(it.qty || 1));
-          const p = Math.max(0, Number(it.Price ?? it.price ?? 0) || 0);
-          return acc + p * q;
-        }, 0);
+        const itemBaseList = safeItems.map((item: any) => {
+          const itemQty = Math.max(1, Number(item.qty || 1));
+          const unitPrice = Math.max(0, Number(item.Price ?? item.price ?? 0) || 0);
+          const grossTotal = unitPrice * itemQty;
 
-        // 1. Hitung diskon murni milik masing-masing item dulu
-        const ownItemDiscounts = safeItems.map((it: any) => {
-          const q = Math.max(1, Number(it.qty || 1));
-          const p = Math.max(0, Number(it.Price ?? it.price ?? 0) || 0);
-          const gross = p * q;
+          const rawDiscountedPrice =
+            item.discountedPrice !== undefined &&
+            item.discountedPrice !== null &&
+            !Number.isNaN(Number(item.discountedPrice))
+              ? Number(item.discountedPrice)
+              : null;
 
-          const dType =
-            it.discountType === "rp" || it.itemDiscType === "rp" || it.itemDiscType === "nominal"
+          const hasSalePrice =
+            rawDiscountedPrice !== null && rawDiscountedPrice !== unitPrice;
+          const saleUnitPrice = hasSalePrice
+            ? Math.max(0, rawDiscountedPrice!)
+            : unitPrice;
+          const saleDiscTotal = (unitPrice - saleUnitPrice) * itemQty;
+          const afterSaleTotal = saleUnitPrice * itemQty;
+
+          const itemDiscType =
+            item.itemDiscType === "rp" ||
+            item.itemDiscType === "nominal" ||
+            item.discountType === "rp" ||
+            item.discountType === "nominal"
               ? "rp"
               : "percent";
 
-          const rVal =
-            it.discountValue !== undefined && it.discountValue !== null
-              ? it.discountValue
-              : (it.itemDiscValue ?? 0);
+          const hasNonZeroItemDisc =
+            item.itemDiscValue !== undefined &&
+            item.itemDiscValue !== null &&
+            !Number.isNaN(Number(parseFloat(String(item.itemDiscValue)))) &&
+            Number(parseFloat(String(item.itemDiscValue))) !== 0;
 
-          const nVal = Math.max(0, Number(parseFloat(String(rVal))) || 0);
+          const rawItemDiscVal = hasNonZeroItemDisc
+            ? item.itemDiscValue
+            : (item.discountValue ?? 0);
 
-          let perUnit = 0;
-          if (p > 0 && nVal > 0) {
-            if (dType === "rp") {
-              perUnit = Math.min(p, Math.round(nVal));
+          const parsedItemDiscVal = Number(parseFloat(String(rawItemDiscVal)));
+          const itemDiscVal = Number.isNaN(parsedItemDiscVal) ? 0 : parsedItemDiscVal;
+
+          let itemExtraDiscTotal = 0;
+          if (itemDiscVal !== 0) {
+            if (itemDiscType === "rp") {
+              itemExtraDiscTotal = Math.round(itemDiscVal * itemQty);
             } else {
-              perUnit = Math.round((p * Math.min(100, nVal)) / 100);
+              const clampedPct = Math.min(100, itemDiscVal);
+              itemExtraDiscTotal = Math.round((afterSaleTotal * clampedPct) / 100);
             }
           }
 
-          return nVal > 0
-            ? perUnit * q
-            : Math.max(0, gross - Number(it.discountedPrice ?? p) * q);
+          const afterItemDiscTotal = afterSaleTotal - itemExtraDiscTotal;
+
+          return {
+            item,
+            itemQty,
+            unitPrice,
+            grossTotal,
+            saleDiscTotal,
+            itemExtraDiscTotal,
+            afterItemDiscTotal,
+          };
         });
 
-        const itemDiscountsTotal = ownItemDiscounts.reduce((acc: number, v: number) => acc + v, 0);
-        const actualGlobalDisc = Math.max(0, Number(sale.discount || 0) - itemDiscountsTotal);
+        const sumAfterItemDisc = itemBaseList.reduce(
+          (acc, x) => acc + x.afterItemDiscTotal,
+          0
+        );
+        const saleTotalActual = Number(sale.total_amount ?? sale.total ?? 0);
+        const inferredGlobalNominal =
+          sumAfterItemDisc > 0 && saleTotalActual > 0 && Math.abs(sumAfterItemDisc - saleTotalActual) > 1
+            ? sumAfterItemDisc - saleTotalActual
+            : 0;
 
-        // 2. Tentukan persentase diskon global, lalu bagi rata ke jumlah item di transaksi ini
-        let globalDiscountPct = 0;
-        if (sale.discountType === "percent" && Number(sale.discountValue) > 0) {
-          globalDiscountPct = Math.min(100, Number(sale.discountValue));
-        } else if (actualGlobalDisc > 0 && saleGrossSubtotal > 0) {
-          globalDiscountPct = Math.min(100, (actualGlobalDisc / saleGrossSubtotal) * 100);
-        }
-
-        const sharedGlobalPctPerItem =
-          globalDiscountPct > 0 && safeItems.length > 0
-            ? globalDiscountPct / safeItems.length
+        const globalPctShared =
+          inferredGlobalNominal !== 0 && sumAfterItemDisc > 0
+            ? (inferredGlobalNominal / sumAfterItemDisc) * 100
             : 0;
 
         const saleDateFormatted = sale.date
@@ -1894,52 +1919,26 @@ MAHA THE LABEL
 
         const saleOutletName = sale.outlet || sale.outlet_name || sale.cabang || sale.Outlet || sale.store || "Maha Lembongan";
 
-        return safeItems.map((item: any, idx: number) => {
+        return itemBaseList.map(({ item, itemQty, unitPrice, grossTotal, saleDiscTotal, itemExtraDiscTotal, afterItemDiscTotal }) => {
           const transactionId = String(sale.id ?? sale.invoice ?? "-").trim() || "-";
-          const itemQty = Math.max(1, Number(item.qty || 1));
-          const unitPrice = Math.max(0, Number(item.Price ?? item.price ?? 0) || 0);
-          const totalItemBeforeDisc = unitPrice * itemQty;
+          const globalDiscForItem =
+            globalPctShared !== 0
+              ? Math.round((afterItemDiscTotal * globalPctShared) / 100)
+              : 0;
 
-          const discType =
-            item.discountType === "rp" || item.itemDiscType === "rp" || item.itemDiscType === "nominal"
-              ? "rp"
-              : "percent";
+          const totalDiscNominal = Math.round(
+            saleDiscTotal + itemExtraDiscTotal + globalDiscForItem
+          );
+          const totalItemFinal = Math.round(grossTotal - totalDiscNominal);
 
-          const rawDiscVal =
-            item.discountValue !== undefined && item.discountValue !== null
-              ? item.discountValue
-              : (item.itemDiscValue ?? 0);
-
-          const numDiscVal = Math.max(0, Number(parseFloat(String(rawDiscVal))) || 0);
-          const ownDiscNominal = ownItemDiscounts[idx] ?? 0;
-
-          // Persentase diskon milik item sendiri
-          const ownItemPct =
-            discType === "percent" && numDiscVal > 0
-              ? Math.min(100, numDiscVal)
-              : totalItemBeforeDisc > 0 && ownDiscNominal > 0
-                ? (ownDiscNominal / totalItemBeforeDisc) * 100
-                : 0;
-
-          let totalDiscNominal = ownDiscNominal;
           let discPercentDisplay = '-';
-
-          if (sharedGlobalPctPerItem > 0) {
-            const effectivePct = Math.min(100, ownItemPct + sharedGlobalPctPerItem);
-            totalDiscNominal = Math.min(
-              totalItemBeforeDisc,
-              Math.round((totalItemBeforeDisc * effectivePct) / 100)
-            );
-            discPercentDisplay = `${Number(effectivePct.toFixed(2))}%`;
-          } else {
-            if (discType === "percent" && numDiscVal > 0) {
-              discPercentDisplay = `${numDiscVal}%`;
-            } else if (totalItemBeforeDisc > 0 && totalDiscNominal > 0) {
-              discPercentDisplay = `${Math.round((totalDiscNominal / totalItemBeforeDisc) * 100)}%`;
-            }
+          if (grossTotal > 0 && totalDiscNominal !== 0) {
+            const pct = (totalDiscNominal / grossTotal) * 100;
+            const roundedTwo = Number(pct.toFixed(2));
+            discPercentDisplay = Number.isInteger(roundedTwo)
+              ? `${Math.round(roundedTwo)}%`
+              : `${roundedTwo}%`;
           }
-
-          const totalItemFinal = Math.max(0, totalItemBeforeDisc - Math.round(totalDiscNominal));
 
           const row: Record<string, any> = {};
 
@@ -1953,10 +1952,10 @@ MAHA THE LABEL
           row["SKU"] = item.sku || item.SKU || "-";
           row["Item"] = `${item.Item || item.name || '-'} ${item.part || '-'} ${item.color || '-'} (${item.selectedSize || item.size || '-'})`;
           row["Unit Price"] = unitPrice;
-          row["Total Item"] = totalItemBeforeDisc;
+          row["Total Item"] = grossTotal;
           row["Disc %"] = discPercentDisplay;
-          row["Disc Nominal"] = Math.round(totalDiscNominal);
-          row["Final Price"] = Math.round(totalItemFinal);
+          row["Disc Nominal"] = totalDiscNominal;
+          row["Final Price"] = totalItemFinal;
           row["Pay Method"] = sale.payment_method || sale.method || 'Cash';
           row["Shift"] = sale.shift || '-';
           row["PIC"] = sale.staff || '-';
@@ -2069,23 +2068,29 @@ MAHA THE LABEL
     });
 
     const allRows = safeSales.flatMap(sale => {
-      return sale.items.map((item: any) => {
+      const itemBaseList = sale.items.map((item: any) => {
         const itemQty = Math.max(1, Number(item.qty || 1));
         const unitPrice = Math.max(0, Number(item.Price ?? item.price ?? 0) || 0);
-        const totalItemBeforeDisc = unitPrice * itemQty;
+        const grossTotal = unitPrice * itemQty;
 
-        // Harga per pcs setelah program sale (jika ada discountedPrice yang valid)
-        const hasSalePrice =
+        // 1. Potongan Program Sale (dari harga awal ke harga sale)
+        const rawDiscountedPrice =
           item.discountedPrice !== undefined &&
           item.discountedPrice !== null &&
-          !Number.isNaN(Number(item.discountedPrice));
-        const afterSaleUnitPrice = hasSalePrice
-          ? Math.max(0, Number(item.discountedPrice) || 0)
-          : unitPrice;
-        const totalAfterSale = afterSaleUnitPrice * itemQty;
+          !Number.isNaN(Number(item.discountedPrice))
+            ? Number(item.discountedPrice)
+            : null;
 
-        // Diskon manual per item (di luar program sale)
-        const manualType =
+        const hasSalePrice =
+          rawDiscountedPrice !== null && rawDiscountedPrice !== unitPrice;
+        const saleUnitPrice = hasSalePrice
+          ? Math.max(0, rawDiscountedPrice!)
+          : unitPrice;
+        const saleDiscTotal = (unitPrice - saleUnitPrice) * itemQty;
+        const afterSaleTotal = saleUnitPrice * itemQty;
+
+        // 2. Potongan Diskon Tambahan Per Item (murni per item, tidak dibagi ke item lain)
+        const itemDiscType =
           item.itemDiscType === "rp" ||
           item.itemDiscType === "nominal" ||
           item.discountType === "rp" ||
@@ -2093,44 +2098,87 @@ MAHA THE LABEL
             ? "rp"
             : "percent";
 
-        const rawManualVal =
-          item.itemDiscValue !== undefined && item.itemDiscValue !== null
-            ? item.itemDiscValue
-            : (item.discountValue ?? 0);
+        const hasNonZeroItemDisc =
+          item.itemDiscValue !== undefined &&
+          item.itemDiscValue !== null &&
+          !Number.isNaN(Number(parseFloat(String(item.itemDiscValue)))) &&
+          Number(parseFloat(String(item.itemDiscValue))) !== 0;
 
-        const parsedManualVal = Number(parseFloat(String(rawManualVal)));
-        const manualVal = Number.isNaN(parsedManualVal) ? 0 : parsedManualVal;
+        const rawItemDiscVal = hasNonZeroItemDisc
+          ? item.itemDiscValue
+          : (item.discountValue ?? 0);
 
-        let manualDiscPerUnit = 0;
-        if (afterSaleUnitPrice > 0 && manualVal !== 0) {
-          if (manualType === "rp") {
-            manualDiscPerUnit = Math.round(manualVal);
+        const parsedItemDiscVal = Number(parseFloat(String(rawItemDiscVal)));
+        const itemDiscVal = Number.isNaN(parsedItemDiscVal) ? 0 : parsedItemDiscVal;
+
+        let itemExtraDiscTotal = 0;
+        if (itemDiscVal !== 0) {
+          if (itemDiscType === "rp") {
+            itemExtraDiscTotal = Math.round(itemDiscVal * itemQty);
           } else {
-            const clampedPct = Math.min(100, manualVal);
-            manualDiscPerUnit = Math.round((afterSaleUnitPrice * clampedPct) / 100);
+            const clampedPct = Math.min(100, itemDiscVal);
+            itemExtraDiscTotal = Math.round((afterSaleTotal * clampedPct) / 100);
           }
         }
 
-        const totalManualDisc = manualDiscPerUnit * itemQty;
-        const totalItemFinal = Math.max(0, Math.round(totalAfterSale - totalManualDisc));
-        const totalDiscNominal = Math.round(totalItemBeforeDisc - totalItemFinal);
+        const afterItemDiscTotal = afterSaleTotal - itemExtraDiscTotal;
+
+        return {
+          item,
+          itemQty,
+          grossTotal,
+          saleDiscTotal,
+          itemExtraDiscTotal,
+          afterItemDiscTotal,
+        };
+      });
+
+      // 3. Potongan Diskon Global (dihitung dari selisih subtotal setelah diskon item terhadap total akhir transaksi)
+      const sumAfterItemDisc = itemBaseList.reduce(
+        (acc: number, x: { afterItemDiscTotal: number }) =>
+          acc + x.afterItemDiscTotal,
+        0
+      );
+
+      const saleTotalActual = Number(sale.total_amount ?? sale.total ?? 0);
+      const inferredGlobalNominal =
+        sumAfterItemDisc > 0 && saleTotalActual > 0 && Math.abs(sumAfterItemDisc - saleTotalActual) > 1
+          ? sumAfterItemDisc - saleTotalActual
+          : 0;
+
+      const globalPctShared =
+        inferredGlobalNominal !== 0 && sumAfterItemDisc > 0
+          ? (inferredGlobalNominal / sumAfterItemDisc) * 100
+          : 0;
+
+      return itemBaseList.map(row => {
+        const globalDiscForItem =
+          globalPctShared !== 0
+            ? Math.round((row.afterItemDiscTotal * globalPctShared) / 100)
+            : 0;
+
+        const totalDiscNominal = Math.round(
+          row.saleDiscTotal + row.itemExtraDiscTotal + globalDiscForItem
+        );
+        const totalItemFinal = Math.round(row.grossTotal - totalDiscNominal);
 
         let discPercentDisplay = "-";
-        if (totalItemBeforeDisc > 0 && totalDiscNominal !== 0) {
-          const pct = (totalDiscNominal / totalItemBeforeDisc) * 100;
-          discPercentDisplay = Number.isInteger(Number(pct.toFixed(2)))
-            ? `${Math.round(pct)}%`
-            : `${Number(pct.toFixed(2))}%`;
+        if (row.grossTotal > 0 && totalDiscNominal !== 0) {
+          const pct = (totalDiscNominal / row.grossTotal) * 100;
+          const roundedTwo = Number(pct.toFixed(2));
+          discPercentDisplay = Number.isInteger(roundedTwo)
+            ? `${Math.round(roundedTwo)}%`
+            : `${roundedTwo}%`;
         }
 
-        const skuCode = (item.sku || item.SKU || "-").toString().trim() || "-";
+        const skuCode = (row.item.sku || row.item.SKU || "-").toString().trim() || "-";
 
         return {
           date: sale.date,
           time: sale.time,
-          qty: itemQty,
+          qty: row.itemQty,
           sku: skuCode,
-          fullItemName: `${item.Item || item.name || "-"} ${item.part || "-"} ${item.color || "-"} (${item.selectedSize || item.size || "-"})`,
+          fullItemName: `${row.item.Item || row.item.name || "-"} ${row.item.part || "-"} ${row.item.color || "-"} (${row.item.selectedSize || row.item.size || "-"})`,
           discPersen: discPercentDisplay,
           discNominal: totalDiscNominal,
           finalPrice: totalItemFinal,
@@ -2373,8 +2421,6 @@ MAHA THE LABEL
       alert("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
       return;
     }
-
-    const [selectedPromoItemPartColors, setSelectedPromoItemPartColors] = useState<string[]>([]);
 
     const numVal = Number(parseFloat(promoDiscValue));
     if (Number.isNaN(numVal) || numVal === 0) {
