@@ -762,6 +762,89 @@ export default function POSMahaManagement() {
     );
   };
 
+  const getItemDiscountNotes = (it: any): string[] => {
+    const qty = Math.max(1, Number(it?.qty || 1));
+    const unitPrice = Math.max(0, Number(it?.Price ?? it?.price ?? 0) || 0);
+    const notes: string[] = [];
+
+    // 1. Potongan / Penyesuaian Sale (discountedPrice)
+    const rawDiscPrice =
+      it?.discountedPrice !== undefined &&
+      it?.discountedPrice !== null &&
+      it?.discountedPrice !== "" &&
+      !Number.isNaN(Number(it.discountedPrice))
+        ? Number(it.discountedPrice)
+        : null;
+
+    let saleDiffPerUnit = 0;
+    if (rawDiscPrice !== null && unitPrice > 0 && rawDiscPrice !== unitPrice) {
+      saleDiffPerUnit = unitPrice - rawDiscPrice;
+      const totalSaleDiff = Math.round(saleDiffPerUnit * qty);
+      if (totalSaleDiff > 0) {
+        // Diskon normal -> mengurangi
+        notes.push(`Sale: -Rp ${totalSaleDiff.toLocaleString("id-ID")}`);
+      } else if (totalSaleDiff < 0) {
+        // Terinput minus -> menambah
+        notes.push(`Sale: +Rp ${Math.abs(totalSaleDiff).toLocaleString("id-ID")}`);
+      }
+    }
+
+    // 2. Diskon tambahan per item
+    const discTypeRaw = String(
+      it?.itemDiscType ?? it?.discountType ?? it?.promoDiscountType ?? ""
+    ).toLowerCase();
+    const isNominal = discTypeRaw === "rp" || discTypeRaw === "nominal";
+
+    const rawDiscVal =
+      it?.itemDiscValue !== undefined &&
+      it?.itemDiscValue !== null &&
+      it?.itemDiscValue !== "" &&
+      Number(parseFloat(String(it.itemDiscValue))) !== 0
+        ? Number(parseFloat(String(it.itemDiscValue)))
+        : it?.discountValue !== undefined &&
+            it?.discountValue !== null &&
+            it?.discountValue !== "" &&
+            Number(parseFloat(String(it.discountValue))) !== 0
+          ? Number(parseFloat(String(it.discountValue)))
+          : it?.promoDiscountValue !== undefined &&
+              it?.promoDiscountValue !== null &&
+              it?.promoDiscountValue !== "" &&
+              Number(parseFloat(String(it.promoDiscountValue))) !== 0
+            ? Number(parseFloat(String(it.promoDiscountValue)))
+            : 0;
+
+    if (!Number.isNaN(rawDiscVal) && rawDiscVal !== 0) {
+      const baseAfterSale = Math.max(0, (unitPrice - Math.max(0, saleDiffPerUnit)) * qty);
+      const extraDisc = isNominal
+        ? Math.round(rawDiscVal * qty)
+        : Math.round((baseAfterSale * Math.min(100, rawDiscVal)) / 100);
+
+      const isDuplicateOfSale =
+        saleDiffPerUnit > 0 && Math.abs(Math.round(saleDiffPerUnit * qty) - extraDisc) <= 1;
+
+      if (!isDuplicateOfSale && extraDisc !== 0) {
+        if (extraDisc > 0) {
+          // Diskon normal -> mengurangi
+          notes.push(
+            isNominal
+              ? `Disc: -Rp ${extraDisc.toLocaleString("id-ID")}`
+              : `Disc (${rawDiscVal}%): -Rp ${extraDisc.toLocaleString("id-ID")}`
+          );
+        } else {
+          // Diskon terinput minus -> menambah
+          const addedAmt = Math.abs(extraDisc);
+          notes.push(
+            isNominal
+              ? `Disc: +Rp ${addedAmt.toLocaleString("id-ID")}`
+              : `Disc (${rawDiscVal}%): +Rp ${addedAmt.toLocaleString("id-ID")}`
+          );
+        }
+      }
+    }
+
+    return notes;
+  };
+
   const handlePosBarcodeScan = (scannedCode: string) => {
     const cleanSku = scannedCode.trim();
     if (!cleanSku) return;
@@ -865,154 +948,225 @@ export default function POSMahaManagement() {
     const printContent = receiptRef.current.innerHTML;
     const win = window.open('', '', 'height=700,width=500');
     if (!win) return;
-  
-    win.document.write(`
-      <html>
-        <head>
-          <title>Print Struk</title>
-          <style>
-            @page { margin: 0; size: 57mm auto; }
-            body { 
-              font-family: 'Courier New', Courier, monospace; 
-              width: 57mm;
-              margin: 0;
-              padding: 4px;
-              font-size: 10.5px;
-              line-height: 1.2;
-              box-sizing: border-box;
-            }
-            .text-center { text-align: center; }
-            .flex { display: flex; justify-content: space-between; }
-            img { 
-              display: block;
-              margin: 0 auto 10px auto;
-              max-width: 80%;
-              height: auto; 
-            }
-            @media print {
-              header, footer { display: none !important; }
-              body { -webkit-print-color-adjust: exact; }
-            }
-          </style>
-        </head>
-        <body>
-          ${printContent}
-        </body>
-      </html>
-    `);
 
-    win.document.close();
-    win.focus();
-  
-    setTimeout(() => { 
-      win.print(); 
-      win.close(); 
-    }, 500);
-  };
-
-  const printReceipt = (transaction: any, isDuplicate = false) => {
-    const content = `
-      <div style="font-family:'Courier New', Courier, monospace; width:58mm; padding:5px; font-size:11px; line-height:1.2; box-sizing:border-box;">
-        ${shopDetails.logo ? `<img src="${shopDetails.logo}" style="display:block;margin:0 auto 10px auto;max-width:80%;height:auto;" />` : `<div style="width:48px;height:48px;background:#000;color:#fff;border-radius:10px;margin:0 auto 10px auto;display:flex;align-items:center;justify-content:center;font-weight:900;">M</div>`}
-
-        <div style="text-align:center;font-weight:900;font-size:14px;">MAHA THE LABEL</div>
-        <div style="text-align:center;">
-          <div style="font-size:8px;color:#64748b;">${shopDetails.address}</div>
-          <div style="font-size:8px;color:#64748b;">${shopDetails.phone}</div>
-          <div style="font-size:8px;color:#64748b;font-weight:700;">IG: ${shopDetails.ig}</div>
-        </div>
-
-        <div style="text-align:center;margin-top:6px;font-size:7px;color:#3b82f6;font-weight:900;letter-spacing:0.2em;border-top:1px solid #e2e8f0;padding-top:4px;">
-          Store Receipt
-        </div>
-
-        ${isDuplicate ? `
-          <div style="text-align:center;margin-top:6px;font-size:10px;font-weight:900;color:#dc2626;">
-            DUPLICATE STRUK
-          </div>
-        ` : ""}
-
-        <div style="margin-top:10px;border-top:1px dashed #e5e7eb;border-bottom:1px dashed #e5e7eb;padding:6px 0;">
-          <div style="display:flex;justify-content:space-between;color:#6b7280;">
-            <span>${transaction.id}</span>
-            <span>${transaction.date} ${transaction.time}</span>
-          </div>
-        </div>
-
-        <div style="margin-top:6px;">
-          ${transaction.items.map((it: any) => {
-            const formatText = (txt: string) => {
-              if (!txt) return "";
-              return txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase();
-            };
-            const itemName = it.Item || it.name || "Produk";
-            const sku = String(it?.sku || it?.SKU || it?.kode_sku || it?.barcode || "").trim();
-            const part = formatText(it.part || "");
-            const color = formatText(it.color || "");
-            const size = String(it.selectedSize || it.size || "").toUpperCase();
-            const lineTotal = Number(it.discountedPrice ?? it.price ?? 0) * Number(it.qty || 1);
-
-            return `
-              <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-                <div style="flex:1;min-width:0;line-height:1.25;">
-                  ${sku ? `<span style="font-size:8px;margin-right:4px;">${sku}</span>` : ""}
-                  <strong style="font-weight:900;">${itemName}</strong>
-                  <span> ${part} ${color} (${size})</span>
-                  <span style="margin-left:4px;color:#6b7280;">x${it.qty}</span>
-                </div>
-                <div style="font-weight:900;margin-left:6px;">${lineTotal.toLocaleString()}</div>
-              </div>
-            `;
-          }).join("")}
-        </div>
-
-        <div style="margin-top:10px;border-top:1px dashed #e5e7eb;padding-top:8px;">
-          <div style="display:flex;justify-content:space-between;">
-            <span>Subtotal</span>
-            <span>${Number(transaction.subtotal).toLocaleString()}</span>
-          </div>
-          <div style="display:flex;justify-content:space-between;color:#e11d48;">
-            <span>Discount</span>
-            <span>-${Number(transaction.discount).toLocaleString()}</span>
-          </div>
-          <div style="display:flex;justify-content:space-between;font-weight:900;margin-top:6px;">
-            <span>TOTAL</span>
-            <span>${Number(transaction.total).toLocaleString()}</span>
-          </div>
-        </div>
-
-        <div style="margin-top:10px;color:#6b7280;font-size:9px;">
-          <div>Payment: <strong style="color:#111827;">${transaction.method}</strong></div>
-          <div>Staff: <strong style="color:#111827;">${transaction.staff || "-"}</strong></div>
-          <div>Customer: <strong style="color:#111827;">${(transaction.customer?.name || "GUEST").toUpperCase()}</strong></div>
-        </div>
-
-        <div style="text-align:center;margin-top:12px;font-size:9px;color:#9ca3af;font-style:italic;">
-          Thank you for your purchase
-        </div>
-      </div>
-    `;
-
-    const win = window.open('', '', 'height=700,width=500');
-    if (!win) return;
     win.document.write(`
       <html>
         <head>
           <title>Print Struk</title>
           <style>
             @page { margin: 0; size: 58mm auto; }
-            body { margin:0; padding:0; }
+            * { box-sizing: border-box; }
+            html, body {
+              width: 58mm;
+              margin: 0;
+              padding: 0;
+              font-family: 'Courier New', Courier, monospace;
+              font-size: 10.5px;
+              line-height: 1.25;
+              color: #0f172a;
+              background: #ffffff;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+            }
+            .receipt-wrapper {
+              width: 58mm;
+              padding: 5px;
+              overflow: hidden;
+            }
+            /* Rapikan padding & ukuran modal agar pas di kertas thermal 58mm */
+            .receipt-wrapper > div {
+              padding: 6px 2px !important;
+              border-radius: 0 !important;
+              background: #ffffff !important;
+              border: none !important;
+              box-shadow: none !important;
+            }
+            .receipt-wrapper img {
+              display: block;
+              margin: 0 auto 8px auto;
+              max-width: 75%;
+              height: auto;
+            }
+            .receipt-wrapper p,
+            .receipt-wrapper div,
+            .receipt-wrapper span {
+              max-width: 100%;
+              word-wrap: break-word;
+            }
+            .receipt-wrapper .text-center { text-align: center; }
+            .receipt-wrapper .flex {
+              display: flex;
+              justify-content: space-between;
+              align-items: flex-start;
+              gap: 4px;
+            }
+            @media print {
+              header, footer, .no-print { display: none !important; }
+              @page { margin: 0; size: 58mm auto; }
+            }
           </style>
         </head>
-        <body>${content}</body>
+        <body>
+          <div class="receipt-wrapper">${printContent}</div>
+        </body>
       </html>
     `);
+
     win.document.close();
+    win.focus();
+
     setTimeout(() => {
       win.print();
       win.close();
-    }, 300);
+    }, 350);
   };
+
+    const printReceipt = (transaction: any, isDuplicate = false) => {
+      const rawItems = transaction?.items;
+        let itemsList: any[] = [];
+        if (Array.isArray(rawItems)) {
+          itemsList = rawItems;
+        } else if (typeof rawItems === "string" && rawItems.trim() !== "") {
+          try {
+            const parsed = JSON.parse(rawItems);
+            itemsList = Array.isArray(parsed) ? parsed : [];
+          } catch {
+            itemsList = [];
+          }
+        }
+
+      const computedSubtotal =
+        Number(transaction?.subtotal) > 0
+          ? Number(transaction.subtotal)
+          : itemsList.reduce((acc: number, it: any) => {
+              const qty = Math.max(1, Number(it?.qty || 1));
+              const unitPrice = Math.max(0, Number(it?.Price ?? it?.price ?? 0) || 0);
+              return acc + unitPrice * qty;
+            }, 0);
+
+      const computedTotal =
+        transaction?.total !== undefined && transaction?.total !== null
+          ? Number(transaction.total)
+          : Math.max(0, computedSubtotal - Number(transaction?.discount || 0));
+
+      const totalDiscountReceipt = Math.round(computedSubtotal - computedTotal);
+      const discountDisplay =
+        totalDiscountReceipt < 0
+          ? `+${Math.abs(totalDiscountReceipt).toLocaleString()}`
+          : `-${totalDiscountReceipt.toLocaleString()}`;
+
+      const content = `
+        <div style="font-family:'Courier New', Courier, monospace; width:58mm; padding:5px; font-size:11px; line-height:1.2; box-sizing:border-box;">
+          ${shopDetails.logo ? `<img src="${shopDetails.logo}" style="display:block;margin:0 auto 10px auto;max-width:80%;height:auto;" />` : `<div style="width:48px;height:48px;background:#000;color:#fff;border-radius:10px;margin:0 auto 10px auto;display:flex;align-items:center;justify-content:center;font-weight:900;">M</div>`}
+
+          <div style="text-align:center;font-weight:900;font-size:14px;">MAHA THE LABEL</div>
+          <div style="text-align:center;">
+            <div style="font-size:8px;color:#64748b;">${shopDetails.address}</div>
+            <div style="font-size:8px;color:#64748b;">${shopDetails.phone}</div>
+            <div style="font-size:8px;color:#64748b;font-weight:700;">IG: ${shopDetails.ig}</div>
+          </div>
+
+          <div style="text-align:center;margin-top:6px;font-size:7px;color:#3b82f6;font-weight:900;letter-spacing:0.2em;border-top:1px solid #e2e8f0;padding-top:4px;">
+            Store Receipt
+          </div>
+
+          ${isDuplicate ? `
+            <div style="text-align:center;margin-top:6px;font-size:10px;font-weight:900;color:#dc2626;">
+              DUPLICATE STRUK
+            </div>
+          ` : ""}
+
+          <div style="margin-top:10px;border-top:1px dashed #e5e7eb;border-bottom:1px dashed #e5e7eb;padding:6px 0;">
+            <div style="display:flex;justify-content:space-between;color:#6b7280;">
+              <span>${transaction.id}</span>
+              <span>${transaction.date} ${transaction.time}</span>
+            </div>
+          </div>
+
+                  <div style="margin-top:6px;">
+                    ${itemsList.map((it: any) => {
+                      const formatText = (txt: string) => {
+                        if (!txt) return "";
+                        return txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase();
+                      };
+                      const itemName = it.Item || it.name || "Produk";
+                      const sku = String(it?.sku || it?.SKU || it?.kode_sku || it?.barcode || "").trim();
+                      const part = formatText(it.part || "");
+                      const color = formatText(it.color || "");
+                      const size = String(it.selectedSize || it.size || "").toUpperCase();
+                      const qty = Math.max(1, Number(it?.qty || 1));
+                      const lineTotal = (Number(it?.Price ?? it?.price ?? 0) || 0) * qty;
+
+                      const discNotes = getItemDiscountNotes(it);
+                      const discLineHtml =
+                        discNotes.length > 0
+                          ? `<div style="font-size:8px;color:#e11d48;padding-left:6px;margin-top:1px;line-height:1.15;">${discNotes.join(" · ")}</div>`
+                          : "";
+
+                      return `
+                        <div style="margin-bottom:5px;">
+                          <div style="display:flex;justify-content:space-between;">
+                            <div style="flex:1;min-width:0;line-height:1.25;">
+                              ${sku ? `<span style="font-size:8px;margin-right:4px;">${sku}</span>` : ""}
+                              <strong style="font-weight:900;">${itemName}</strong>
+                              <span> ${part} ${color} (${size})</span>
+                              <span style="margin-left:4px;color:#6b7280;">x${qty}</span>
+                            </div>
+                            <div style="font-weight:900;margin-left:6px;">${lineTotal.toLocaleString()}</div>
+                          </div>
+                          ${discLineHtml}
+                        </div>
+                      `;
+                    }).join("")}
+                  </div>
+
+          <div style="margin-top:10px;border-top:1px dashed #e5e7eb;padding-top:8px;">
+            <div style="display:flex;justify-content:space-between;">
+              <span>Subtotal</span>
+              <span>${computedSubtotal.toLocaleString()}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;color:#e11d48;">
+              <span>Discount</span>
+              <span>${discountDisplay}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-weight:900;margin-top:6px;">
+              <span>TOTAL</span>
+              <span>${computedTotal.toLocaleString()}</span>
+            </div>
+          </div>
+
+          <div style="margin-top:10px;color:#6b7280;font-size:9px;">
+            <div>Payment: <strong style="color:#111827;">${transaction.method}</strong></div>
+            <div>Staff: <strong style="color:#111827;">${transaction.staff || "-"}</strong></div>
+            <div>Customer: <strong style="color:#111827;">${(transaction.customer?.name || "GUEST").toUpperCase()}</strong></div>
+          </div>
+
+          <div style="text-align:center;margin-top:12px;font-size:9px;color:#9ca3af;font-style:italic;">
+            Thank you for your purchase
+          </div>
+        </div>
+      `;
+
+      const win = window.open('', '', 'height=700,width=500');
+      if (!win) return;
+      win.document.write(`
+        <html>
+          <head>
+            <title>Print Struk</title>
+            <style>
+              @page { margin: 0; size: 58mm auto; }
+              body { margin:0; padding:0; }
+            </style>
+          </head>
+          <body>${content}</body>
+        </html>
+      `);
+      win.document.close();
+      setTimeout(() => {
+        win.print();
+        win.close();
+      }, 300);
+    };
 
   const buildItemPartColorKey = (product: any): string => {
     const itemVal = String(product?.Item || product?.item || product?.name || "").trim();
@@ -1285,14 +1439,42 @@ export default function POSMahaManagement() {
     if (!lastTransaction) return;
 
     let phone = lastTransaction.customer?.contact || "";
-    phone = phone.replace(/\D/g, ''); 
-    if (phone.startsWith('0')) phone = '62' + phone.substring(1);
+    phone = phone.replace(/\D/g, "");
+    if (phone.startsWith("0")) phone = "62" + phone.substring(1);
 
-    const itemDetails = lastTransaction.items
+    const itemsList = Array.isArray(lastTransaction?.items) ? lastTransaction.items : [];
+
+    const computedSubtotal =
+      Number(lastTransaction?.subtotal) > 0
+        ? Number(lastTransaction.subtotal)
+        : itemsList.reduce((acc: number, it: any) => {
+            const qty = Math.max(1, Number(it?.qty || 1));
+            const unitPrice = Math.max(0, Number(it?.Price ?? it?.price ?? 0) || 0);
+            return acc + unitPrice * qty;
+          }, 0);
+
+    const computedTotal =
+      lastTransaction?.total !== undefined && lastTransaction?.total !== null
+        ? Number(lastTransaction.total)
+        : Math.max(0, computedSubtotal - Number(lastTransaction?.discount || 0));
+
+    const totalDiscountReceipt = Math.round(computedSubtotal - computedTotal);
+    const discountText =
+      totalDiscountReceipt < 0
+        ? `+Rp ${Math.abs(totalDiscountReceipt).toLocaleString("id-ID")}`
+        : `-Rp ${totalDiscountReceipt.toLocaleString("id-ID")}`;
+
+    const itemDetails = itemsList
       .map((it: any) => {
         const itemName = it.Item || it.name || "Produk";
         const size = (it.selectedSize || it.size || "").toUpperCase();
-        return `*${itemName}* (${it.part} - ${it.color} - ${size}) x${it.qty} = Rp ${(Number(it.price || 0) * it.qty).toLocaleString()}`;
+        const qty = Math.max(1, Number(it?.qty || 1));
+        const lineSubtotal = (Number(it?.Price ?? it?.price ?? 0) || 0) * qty;
+        const discNotes = getItemDiscountNotes(it);
+        const discLine =
+          discNotes.length > 0 ? `\n  _${discNotes.join(" · ")}_` : "";
+
+        return `*${itemName}* (${it.part} - ${it.color} - ${size}) x${qty} = Rp ${lineSubtotal.toLocaleString("id-ID")}${discLine}`;
       })
       .join("\n");
 
@@ -1304,9 +1486,9 @@ export default function POSMahaManagement() {
 -----------------------------------------------
 ${itemDetails}
 -----------------------------------------------
-*Subtotal:* Rp ${lastTransaction.subtotal.toLocaleString()}
-*Discount:* Rp ${lastTransaction.discount.toLocaleString()}
-*TOTAL AMOUNT: Rp ${lastTransaction.total.toLocaleString()}*
+*Subtotal:* Rp ${computedSubtotal.toLocaleString("id-ID")}
+*Discount:* ${discountText}
+*TOTAL AMOUNT: Rp ${computedTotal.toLocaleString("id-ID")}*
 -----------------------------------------------
 *Payment:* ${lastTransaction.method}
 ===============================
@@ -1316,27 +1498,54 @@ _Thank you for your patronage. Kind regards._
 
     const params = new URLSearchParams({
       phone: phone,
-      text: message
+      text: message,
     });
 
     const waUrl = `https://api.whatsapp.com/send?${params.toString()}`;
-    window.open(waUrl, '_blank');
+    window.open(waUrl, "_blank");
   };
 
   const sendEmail = () => {
     if (!lastTransaction) return;
 
-    const to = lastTransaction.customer?.email || ""; 
+    const to = lastTransaction.customer?.email || "";
     const subject = `Receipt from MAHA THE LABEL - ${lastTransaction.id}`;
 
-    const itemDetails = lastTransaction.items
+    const itemsList = Array.isArray(lastTransaction?.items) ? lastTransaction.items : [];
+
+    const computedSubtotal =
+      Number(lastTransaction?.subtotal) > 0
+        ? Number(lastTransaction.subtotal)
+        : itemsList.reduce((acc: number, it: any) => {
+            const qty = Math.max(1, Number(it?.qty || 1));
+            const unitPrice = Math.max(0, Number(it?.Price ?? it?.price ?? 0) || 0);
+            return acc + unitPrice * qty;
+          }, 0);
+
+    const computedTotal =
+      lastTransaction?.total !== undefined && lastTransaction?.total !== null
+        ? Number(lastTransaction.total)
+        : Math.max(0, computedSubtotal - Number(lastTransaction?.discount || 0));
+
+    const totalDiscountReceipt = Math.round(computedSubtotal - computedTotal);
+    const discountText =
+      totalDiscountReceipt < 0
+        ? `+Rp ${Math.abs(totalDiscountReceipt).toLocaleString("id-ID")}`
+        : `-Rp ${totalDiscountReceipt.toLocaleString("id-ID")}`;
+
+    const itemDetails = itemsList
       .map((it: any) => {
         const itemName = it.Item || it.name || "Produk";
         const part = it.part || "";
         const color = it.color || "";
-        const size = it.selectedSize || it.size || "";
-      
-        return `- ${itemName} (${part} - ${color} - ${size.toUpperCase()}): ${it.qty} x Rp ${Number(it.price).toLocaleString()}`;
+        const size = (it.selectedSize || it.size || "").toUpperCase();
+        const qty = Math.max(1, Number(it?.qty || 1));
+        const unitPrice = Number(it?.Price ?? it?.price ?? 0) || 0;
+        const discNotes = getItemDiscountNotes(it);
+        const discLine =
+          discNotes.length > 0 ? `\n  (${discNotes.join(" · ")})` : "";
+
+        return `- ${itemName} (${part} - ${color} - ${size}): ${qty} x Rp ${unitPrice.toLocaleString("id-ID")}${discLine}`;
       })
       .join("\n");
 
@@ -1349,10 +1558,10 @@ Date: ${lastTransaction.date} | Time: ${lastTransaction.time}
 Items:
 ${itemDetails}
 ---------------------------------------
-Subtotal: Rp ${lastTransaction.subtotal.toLocaleString()}
-Discount: Rp ${lastTransaction.discount.toLocaleString()}
+Subtotal: Rp ${computedSubtotal.toLocaleString("id-ID")}
+Discount: ${discountText}
 
-Total: Rp ${lastTransaction.total.toLocaleString()}
+Total: Rp ${computedTotal.toLocaleString("id-ID")}
 Payment: ${lastTransaction.method}
 
 Best regards,
@@ -4251,97 +4460,139 @@ MAHA THE LABEL
         </main>
       </div>
 
-      {showReceipt && lastTransaction && (
-        <div className="fixed inset-0 bg-[#0f172a]/95 backdrop-blur-md z-[500] flex items-center justify-center p-4">
-          <div className="bg-white text-slate-900 w-full max-w-[350px] rounded-[2.5rem] overflow-hidden shadow-2xl flex flex-col">
-            <div ref={receiptRef}>
-              <div className="bg-slate-50 p-8 text-center border-b border-dashed border-slate-200">
-                {shopDetails.logo ? (
-                  <img src={shopDetails.logo} alt="Logo" className="h-16 mx-auto mb-3 object-contain" />
-                ) : (
-                  <div className="w-12 h-12 bg-black rounded-xl mx-auto mb-3 flex items-center justify-center text-white font-black italic text-xl">M</div>
-                )}
-                <h2 className="font-black text-lg tracking-tighter uppercase">MAHA THE LABEL</h2>
-                <div className="mt-2 space-y-0.5">
-                  <p className="text-[8px] text-slate-600 font-medium leading-tight">{shopDetails.address}</p>
-                  <p className="text-[8px] text-slate-600 font-medium">{shopDetails.phone}</p>
-                  <p className="text-[8px] text-slate-600 font-bold">IG: {shopDetails.ig}</p>
-                </div>
-                <p className="text-[7px] text-blue-500 font-black uppercase tracking-[0.2em] mt-4 border-t pt-2 border-slate-200">Store Receipt</p>
-              </div>
+      //Struk Asli
+      {showReceipt && lastTransaction && (() => {
+        const itemsList = Array.isArray(lastTransaction.items) ? lastTransaction.items : [];
 
-              <div className="p-8 space-y-4 font-mono text-[10px]">
-                <div className="flex justify-between border-b pb-2 text-slate-400">
-                  <span>{lastTransaction.id}</span>
-                  <span>{lastTransaction.date} {lastTransaction.time}</span>
-                </div>
-                <div className="space-y-2 py-2">
-                  {lastTransaction.items.map((it: any, idx: number) => {
-                    const formatText = (txt: string) => {
-                      if (!txt) return "";
-                      return txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase();
-                    };
-                    const itemSku = String(
-                      it?.sku || it?.SKU || it?.kode_sku || it?.barcode || ""
-                    ).trim();
+        const computedSubtotal =
+          Number(lastTransaction.subtotal) > 0
+            ? Number(lastTransaction.subtotal)
+            : itemsList.reduce((acc: number, it: any) => {
+                const qty = Math.max(1, Number(it?.qty || 1));
+                const unitPrice = Math.max(0, Number(it?.Price ?? it?.price ?? 0) || 0);
+                return acc + unitPrice * qty;
+              }, 0);
 
-                    return (
-                      <div key={idx} className="flex flex-col mb-2">
-                        <div className="flex justify-between">
-                          <span className="flex-1 leading-tight">
-                            {itemSku && (
-                              <span className="text-[8px] mr-1">{itemSku}</span>
-                            )}
-                            <strong className="font-black">{it.Item || it.name}</strong>
-                            <span>
-                              {" "}{formatText(it.part)} {formatText(it.color)} ({String(it.selectedSize || it.size || "").toUpperCase()})
-                            </span>
-                            <span className="ml-1 text-slate-500">x{it.qty}</span>
-                          </span>
-                          <span className="font-bold ml-2">
-                            {(Number(it.price || 0) * it.qty).toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="border-t border-dashed pt-4 space-y-1">
-                  <div className="flex justify-between"><span>Subtotal</span><span>{lastTransaction.subtotal.toLocaleString()}</span></div>
-                  <div className="flex justify-between text-rose-600"><span>Discount</span><span>-{lastTransaction.discount.toLocaleString()}</span></div>
-                  <div className="flex justify-between font-black text-sm pt-2 border-t mt-2">
-                    <span>TOTAL</span>
-                    <span>Rp {lastTransaction.total.toLocaleString()}</span>
+        const computedTotal =
+          lastTransaction.total !== undefined && lastTransaction.total !== null
+            ? Number(lastTransaction.total)
+            : Math.max(0, computedSubtotal - Number(lastTransaction.discount || 0));
+
+        const totalDiscountReceipt = Math.round(computedSubtotal - computedTotal);
+
+        return (
+          <div className="fixed inset-0 bg-[#0f172a]/95 backdrop-blur-md z-[500] flex items-center justify-center p-4">
+            <div className="bg-white text-slate-900 w-full max-w-[350px] rounded-[2.5rem] overflow-hidden shadow-2xl flex flex-col">
+              <div ref={receiptRef}>
+                <div className="bg-slate-50 p-8 text-center border-b border-dashed border-slate-200">
+                  {shopDetails.logo ? (
+                    <img src={shopDetails.logo} alt="Logo" className="h-16 mx-auto mb-3 object-contain" />
+                  ) : (
+                    <div className="w-12 h-12 bg-black rounded-xl mx-auto mb-3 flex items-center justify-center text-white font-black italic text-xl">M</div>
+                  )}
+                  <h2 className="font-black text-lg tracking-tighter uppercase">MAHA THE LABEL</h2>
+                  <div className="mt-2 space-y-0.5">
+                    <p className="text-[8px] text-slate-600 font-medium leading-tight">{shopDetails.address}</p>
+                    <p className="text-[8px] text-slate-600 font-medium">{shopDetails.phone}</p>
+                    <p className="text-[8px] text-slate-600 font-bold">IG: {shopDetails.ig}</p>
                   </div>
+                  <p className="text-[7px] text-blue-500 font-black uppercase tracking-[0.2em] mt-4 border-t pt-2 border-slate-200">Store Receipt</p>
                 </div>
-                <div className="pt-4 text-[9px] text-slate-500">
-                  <p>Payment: <span className="font-bold">{lastTransaction.method}</span></p>
-                  <p>Staff: <span className="font-bold">{lastTransaction.staff}</span></p>
-                  <p>Customer: <span className="font-bold uppercase">{lastTransaction.customer.name || "GUEST"}</span></p>
-                </div>
-                <div className="text-center pt-6 italic text-slate-400">Thank you for your purchase</div>
-              </div>
-            </div>
 
-            <div className="p-6 bg-slate-50 flex gap-2">
-              <button onClick={handlePrint} className="flex-1 flex flex-col items-center gap-1 p-3 bg-white rounded-2xl hover:bg-blue-50 border border-slate-100"><Printer size={16} className="text-blue-600"/><span className="text-[8px] font-black">PRINT</span></button>
-              <button onClick={sendWhatsApp} className="flex-1 flex flex-col items-center gap-1 p-3 bg-white rounded-2xl hover:bg-blue-50 border border-slate-100"><Send size={16} className="text-emerald-600"/><span className="text-[8px] font-black">WA</span></button>
-              <button onClick={sendEmail} className="flex-1 flex flex-col items-center gap-1 p-3 bg-white rounded-2xl hover:bg-blue-50 border border-slate-100"><Mail size={16} className="text-indigo-600"/><span className="text-[8px] font-black">EMAIL</span></button>
-              <button 
-                onClick={() => {
-                  setShowReceipt(false);
-                  setDiscountType('percent');
-                  setDiscountValue(0);
-                }} 
-                className="flex-1 flex flex-col items-center gap-1 p-3 bg-slate-900 rounded-2xl hover:bg-black transition-colors text-white"
-              >
-                <X size={16}/>
-                <span className="text-[8px] font-black uppercase">CLOSE</span>
-              </button>
+                <div className="p-8 space-y-4 font-mono text-[10px]">
+                  <div className="flex justify-between border-b pb-2 text-slate-400">
+                    <span>{lastTransaction.id}</span>
+                    <span>{lastTransaction.date} {lastTransaction.time}</span>
+                  </div>
+                  <div className="space-y-2 py-2">
+                    {itemsList.map((it: any, idx: number) => {
+                      const formatText = (txt: string) => {
+                        if (!txt) return "";
+                        return txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase();
+                      };
+                      const itemSku = String(
+                        it?.sku || it?.SKU || it?.kode_sku || it?.barcode || ""
+                      ).trim();
+
+                      return (
+                        <div key={idx} className="flex flex-col mb-2">
+                          <div className="flex justify-between">
+                            <span className="flex-1 leading-tight">
+                              {itemSku && (
+                                <span className="text-[8px] mr-1">{itemSku}</span>
+                              )}
+                              <strong className="font-black">{it.Item || it.name}</strong>
+                              <span>
+                                {" "}{formatText(it.part)} {formatText(it.color)} ({String(it.selectedSize || it.size || "").toUpperCase()})
+                              </span>
+                              <span className="ml-1 text-slate-500">x{it.qty}</span>
+                            </span>
+                            <span className="font-bold ml-2">
+                              {(Number(it.Price ?? it.price ?? 0) * Number(it.qty || 1)).toLocaleString()}
+                            </span>
+                          </div>
+
+                          {(() => {
+                            const discNotes = getItemDiscountNotes(it);
+                            if (discNotes.length === 0) return null;
+                            return (
+                              <div className="text-[8px] text-rose-600 pl-2 mt-0.5 leading-tight">
+                                {discNotes.join(" · ")}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  
+                  <div className="border-t border-dashed pt-4 space-y-1">
+                    <div className="flex justify-between">
+                      <span>Subtotal</span>
+                      <span>{computedSubtotal.toLocaleString()}</span>
+                    </div>
+                    <div className="flex justify-between text-rose-600">
+                      <span>Discount</span>
+                      <span>
+                        {totalDiscountReceipt < 0
+                          ? `+${Math.abs(totalDiscountReceipt).toLocaleString()}`
+                          : `-${totalDiscountReceipt.toLocaleString()}`}
+                      </span>
+                    </div>
+                    <div className="flex justify-between font-black text-sm pt-2 border-t mt-2">
+                      <span>TOTAL</span>
+                      <span>Rp {computedTotal.toLocaleString()}</span>
+                    </div>
+                  </div>
+                  <div className="pt-4 text-[9px] text-slate-500">
+                    <p>Payment: <span className="font-bold">{lastTransaction.method}</span></p>
+                    <p>Staff: <span className="font-bold">{lastTransaction.staff}</span></p>
+                    <p>Customer: <span className="font-bold uppercase">{lastTransaction.customer?.name || "GUEST"}</span></p>
+                  </div>
+                  <div className="text-center pt-6 italic text-slate-400">Thank you for your purchase</div>
+                </div>
+              </div>
+
+              <div className="p-6 bg-slate-50 flex gap-2">
+                <button onClick={handlePrint} className="flex-1 flex flex-col items-center gap-1 p-3 bg-white rounded-2xl hover:bg-blue-50 border border-slate-100"><Printer size={16} className="text-blue-600"/><span className="text-[8px] font-black">PRINT</span></button>
+                <button onClick={sendWhatsApp} className="flex-1 flex flex-col items-center gap-1 p-3 bg-white rounded-2xl hover:bg-blue-50 border border-slate-100"><Send size={16} className="text-emerald-600"/><span className="text-[8px] font-black">WA</span></button>
+                <button onClick={sendEmail} className="flex-1 flex flex-col items-center gap-1 p-3 bg-white rounded-2xl hover:bg-blue-50 border border-slate-100"><Mail size={16} className="text-indigo-600"/><span className="text-[8px] font-black">EMAIL</span></button>
+                <button 
+                  onClick={() => {
+                    setShowReceipt(false);
+                    setDiscountType('percent');
+                    setDiscountValue(0);
+                  }} 
+                  className="flex-1 flex flex-col items-center gap-1 p-3 bg-slate-900 rounded-2xl hover:bg-black transition-colors text-white"
+                >
+                  <X size={16}/>
+                  <span className="text-[8px] font-black uppercase">CLOSE</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {sizeModal.show && sizeModal.product && (
         <div className="fixed inset-0 bg-[#0f172a]/90 backdrop-blur-sm z-[300] flex items-center justify-center p-4">
