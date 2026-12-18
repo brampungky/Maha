@@ -762,81 +762,165 @@ export default function POSMahaManagement() {
     );
   };
 
-  const getItemDiscountNotes = (it: any): string[] => {
-    const qty = Math.max(1, Number(it?.qty || 1));
-    const unitPrice = Math.max(0, Number(it?.Price ?? it?.price ?? 0) || 0);
-    const notes: string[] = [];
+  const getItemDiscountNotes = (
+    it: any,
+    allItems?: any[],
+    transactionTotal?: number
+  ): string[] => {
+    const calcItemData = (item: any) => {
+      const qty = Math.max(1, Number(item?.qty || 1));
+      const unitPrice = Math.max(0, Number(item?.Price ?? item?.price ?? 0) || 0);
 
-    // 1. Potongan / Penyesuaian Sale (discountedPrice)
-    const rawDiscPrice =
-      it?.discountedPrice !== undefined &&
-      it?.discountedPrice !== null &&
-      it?.discountedPrice !== "" &&
-      !Number.isNaN(Number(it.discountedPrice))
-        ? Number(it.discountedPrice)
-        : null;
+      const rawDiscPrice =
+        item?.discountedPrice !== undefined &&
+        item?.discountedPrice !== null &&
+        item?.discountedPrice !== "" &&
+        !Number.isNaN(Number(item.discountedPrice))
+          ? Number(item.discountedPrice)
+          : null;
 
-    let saleDiffPerUnit = 0;
-    if (rawDiscPrice !== null && unitPrice > 0 && rawDiscPrice !== unitPrice) {
-      saleDiffPerUnit = unitPrice - rawDiscPrice;
-      const totalSaleDiff = Math.round(saleDiffPerUnit * qty);
-      if (totalSaleDiff > 0) {
-        // Diskon normal -> mengurangi
-        notes.push(`Sale: -Rp ${totalSaleDiff.toLocaleString("id-ID")}`);
-      } else if (totalSaleDiff < 0) {
-        // Terinput minus -> menambah
-        notes.push(`Sale: +Rp ${Math.abs(totalSaleDiff).toLocaleString("id-ID")}`);
+      let saleDiffPerUnit = 0;
+      let totalSaleDiff = 0;
+      if (rawDiscPrice !== null && unitPrice > 0 && rawDiscPrice !== unitPrice) {
+        saleDiffPerUnit = unitPrice - rawDiscPrice;
+        totalSaleDiff = Math.round(saleDiffPerUnit * qty);
       }
-    }
 
-    // 2. Diskon tambahan per item
-    const discTypeRaw = String(
-      it?.itemDiscType ?? it?.discountType ?? it?.promoDiscountType ?? ""
-    ).toLowerCase();
-    const isNominal = discTypeRaw === "rp" || discTypeRaw === "nominal";
+      const discTypeRaw = String(
+        item?.itemDiscType ?? item?.discountType ?? item?.promoDiscountType ?? ""
+      ).toLowerCase();
+      const isNominal = discTypeRaw === "rp" || discTypeRaw === "nominal";
 
-    const rawDiscVal =
-      it?.itemDiscValue !== undefined &&
-      it?.itemDiscValue !== null &&
-      it?.itemDiscValue !== "" &&
-      Number(parseFloat(String(it.itemDiscValue))) !== 0
-        ? Number(parseFloat(String(it.itemDiscValue)))
-        : it?.discountValue !== undefined &&
-            it?.discountValue !== null &&
-            it?.discountValue !== "" &&
-            Number(parseFloat(String(it.discountValue))) !== 0
-          ? Number(parseFloat(String(it.discountValue)))
-          : it?.promoDiscountValue !== undefined &&
-              it?.promoDiscountValue !== null &&
-              it?.promoDiscountValue !== "" &&
-              Number(parseFloat(String(it.promoDiscountValue))) !== 0
-            ? Number(parseFloat(String(it.promoDiscountValue)))
+      const hasManualItemDisc =
+        item?.itemDiscValue !== undefined &&
+        item?.itemDiscValue !== null &&
+        item?.itemDiscValue !== "" &&
+        Number(parseFloat(String(item.itemDiscValue))) !== 0;
+
+      const rawDiscVal = hasManualItemDisc
+        ? Number(parseFloat(String(item.itemDiscValue)))
+        : item?.discountValue !== undefined &&
+            item?.discountValue !== null &&
+            item?.discountValue !== "" &&
+            Number(parseFloat(String(item.discountValue))) !== 0
+          ? Number(parseFloat(String(item.discountValue)))
+          : item?.promoDiscountValue !== undefined &&
+              item?.promoDiscountValue !== null &&
+              item?.promoDiscountValue !== "" &&
+              Number(parseFloat(String(item.promoDiscountValue))) !== 0
+            ? Number(parseFloat(String(item.promoDiscountValue)))
             : 0;
 
-    if (!Number.isNaN(rawDiscVal) && rawDiscVal !== 0) {
-      const baseAfterSale = Math.max(0, (unitPrice - Math.max(0, saleDiffPerUnit)) * qty);
-      const extraDisc = isNominal
-        ? Math.round(rawDiscVal * qty)
-        : Math.round((baseAfterSale * Math.min(100, rawDiscVal)) / 100);
+      let extraDisc = 0;
+      let showExtraAsPercent = false;
 
-      const isDuplicateOfSale =
-        saleDiffPerUnit > 0 && Math.abs(Math.round(saleDiffPerUnit * qty) - extraDisc) <= 1;
+      if (!Number.isNaN(rawDiscVal) && rawDiscVal !== 0) {
+        const fullGross = unitPrice * qty;
+        const baseAfterSale = Math.max(0, (unitPrice - Math.max(0, saleDiffPerUnit)) * qty);
+        const discFromOriginal = isNominal
+          ? Math.round(rawDiscVal * qty)
+          : Math.round((fullGross * Math.min(100, rawDiscVal)) / 100);
 
-      if (!isDuplicateOfSale && extraDisc !== 0) {
-        if (extraDisc > 0) {
-          // Diskon normal -> mengurangi
+        const isSameAsSale =
+          !hasManualItemDisc &&
+          totalSaleDiff > 0 &&
+          Math.abs(totalSaleDiff - discFromOriginal) <= 1;
+
+        if (!isSameAsSale) {
+          extraDisc = isNominal
+            ? Math.round(rawDiscVal * qty)
+            : Math.round((baseAfterSale * Math.min(100, rawDiscVal)) / 100);
+          showExtraAsPercent = !isNominal;
+        }
+      }
+
+      const netBeforeGlobal = Math.max(0, unitPrice * qty - totalSaleDiff - extraDisc);
+      return {
+        totalSaleDiff,
+        extraDisc,
+        rawDiscVal,
+        showExtraAsPercent,
+        netBeforeGlobal,
+      };
+    };
+
+    const current = calcItemData(it);
+    const notes: string[] = [];
+
+    // 1. Potongan / Penyesuaian Sale
+    if (current.totalSaleDiff > 0) {
+      notes.push(`Sale: -Rp ${current.totalSaleDiff.toLocaleString("id-ID")}`);
+    } else if (current.totalSaleDiff < 0) {
+      notes.push(`Sale: +Rp ${Math.abs(current.totalSaleDiff).toLocaleString("id-ID")}`);
+    }
+
+    // 2. Diskon manual per item
+    if (current.extraDisc > 0) {
+      notes.push(
+        current.showExtraAsPercent
+          ? `Disc (${current.rawDiscVal}%): -Rp ${current.extraDisc.toLocaleString("id-ID")}`
+          : `Disc: -Rp ${current.extraDisc.toLocaleString("id-ID")}`
+      );
+    } else if (current.extraDisc < 0) {
+      notes.push(
+        current.showExtraAsPercent
+          ? `Disc (${current.rawDiscVal}%): +Rp ${Math.abs(current.extraDisc).toLocaleString("id-ID")}`
+          : `Disc: +Rp ${Math.abs(current.extraDisc).toLocaleString("id-ID")}`
+      );
+    }
+
+    // 3. Alokasi proporsional Global Discount ke tiap item (seperti di laporan)
+    if (
+      Array.isArray(allItems) &&
+      allItems.length > 0 &&
+      transactionTotal !== undefined &&
+      transactionTotal !== null
+    ) {
+      const itemsCalc = allItems.map((item) => ({
+        ref: item,
+        ...calcItemData(item),
+      }));
+
+      const totalNetBeforeGlobal = itemsCalc.reduce(
+        (sum, x) => sum + x.netBeforeGlobal,
+        0
+      );
+      const totalGlobalDiff = Math.round(totalNetBeforeGlobal - Number(transactionTotal));
+
+      if (Math.abs(totalGlobalDiff) > 1 && totalNetBeforeGlobal > 0) {
+        const idx = itemsCalc.findIndex((x) => x.ref === it);
+        const targetIdx = idx >= 0 ? idx : 0;
+
+        // Hitung bagian tiap item & pastikan sisa pembulatan masuk ke item terakhir yang bernilai > 0
+        const shares = itemsCalc.map((x) =>
+          Math.round((totalGlobalDiff * x.netBeforeGlobal) / totalNetBeforeGlobal)
+        );
+        const sumShares = shares.reduce((a, b) => a + b, 0);
+        const lastEligibleIdx = [...itemsCalc]
+          .map((x, i) => (x.netBeforeGlobal > 0 ? i : -1))
+          .filter((i) => i >= 0)
+          .pop();
+
+        if (lastEligibleIdx !== undefined) {
+          shares[lastEligibleIdx] += totalGlobalDiff - sumShares;
+        }
+
+        const itemGlobalShare = shares[targetIdx] || 0;
+        const pct = Number(
+          ((Math.abs(itemGlobalShare) / current.netBeforeGlobal) * 100).toFixed(1)
+        );
+
+        if (itemGlobalShare > 0) {
           notes.push(
-            isNominal
-              ? `Disc: -Rp ${extraDisc.toLocaleString("id-ID")}`
-              : `Disc (${rawDiscVal}%): -Rp ${extraDisc.toLocaleString("id-ID")}`
+            pct > 0
+              ? `Disc (${pct}%): -Rp ${itemGlobalShare.toLocaleString("id-ID")}`
+              : `Disc: -Rp ${itemGlobalShare.toLocaleString("id-ID")}`
           );
-        } else {
-          // Diskon terinput minus -> menambah
-          const addedAmt = Math.abs(extraDisc);
+        } else if (itemGlobalShare < 0) {
           notes.push(
-            isNominal
-              ? `Disc: +Rp ${addedAmt.toLocaleString("id-ID")}`
-              : `Disc (${rawDiscVal}%): +Rp ${addedAmt.toLocaleString("id-ID")}`
+            pct > 0
+              ? `Disc (-${pct}%): +Rp ${Math.abs(itemGlobalShare).toLocaleString("id-ID")}`
+              : `Disc: +Rp ${Math.abs(itemGlobalShare).toLocaleString("id-ID")}`
           );
         }
       }
@@ -955,7 +1039,10 @@ export default function POSMahaManagement() {
           <title>Print Struk</title>
           <style>
             @page { margin: 0; size: 58mm auto; }
-            * { box-sizing: border-box; }
+            * {
+              box-sizing: border-box;
+              color: #000000 !important;
+            }
             html, body {
               width: 58mm;
               margin: 0;
@@ -963,7 +1050,7 @@ export default function POSMahaManagement() {
               font-family: 'Courier New', Courier, monospace;
               font-size: 10.5px;
               line-height: 1.25;
-              color: #0f172a;
+              color: #000000 !important;
               background: #ffffff;
               -webkit-print-color-adjust: exact;
               print-color-adjust: exact;
@@ -973,7 +1060,6 @@ export default function POSMahaManagement() {
               padding: 5px;
               overflow: hidden;
             }
-            /* Rapikan padding & ukuran modal agar pas di kertas thermal 58mm */
             .receipt-wrapper > div {
               padding: 6px 2px !important;
               border-radius: 0 !important;
@@ -999,6 +1085,87 @@ export default function POSMahaManagement() {
               justify-content: space-between;
               align-items: flex-start;
               gap: 4px;
+            }
+
+            /* 1. Hilangkan garis di blok header/alamat toko & kembalikan ukuran font normal */
+            .receipt-wrapper .text-center.border-b,
+            .receipt-wrapper .text-center .border-b {
+              border-bottom: none !important;
+              padding-bottom: 0px !important;
+              margin-bottom: 0px !important;
+              font-size: 10.5px !important;
+              white-space: normal !important;
+            }
+            .receipt-wrapper .text-center span,
+            .receipt-wrapper .text-center p,
+            .receipt-wrapper .text-center div {
+              font-size: 10.5px !important;
+              white-space: normal !important;
+            }
+
+            /* 2. Hanya baris nomor struk & tanggal (.flex.border-b) yang 1 baris, ukuran pas 8.5px */
+            .receipt-wrapper .flex.border-b,
+            .receipt-wrapper .receipt-meta-line {
+              border-top: none !important;
+              border-bottom: 1px dashed #000000 !important;
+              padding-top: 0px !important;
+              padding-bottom: 4px !important;
+              margin-top: 6px !important;
+              margin-bottom: 6px !important;
+              font-size: 8.5px !important;
+              white-space: nowrap !important;
+            }
+            .receipt-wrapper .flex.border-b span,
+            .receipt-wrapper .receipt-meta-line span {
+              font-size: 8.5px !important;
+              white-space: nowrap !important;
+              letter-spacing: -0.2px !important;
+            }
+
+            /* Jarak spasi antar Item I dan Item II */
+            .receipt-wrapper .flex-col {
+              display: flex;
+              flex-direction: column;
+              align-items: stretch;
+              gap: 2px;
+              margin-bottom: 8px !important;
+            }
+            .receipt-wrapper .flex-col:last-child {
+              margin-bottom: 0 !important;
+            }
+            .receipt-wrapper .pl-2 {
+              padding-left: 6px;
+            }
+            /* Rincian sale/diskon tetap hitam dan font lebih kecil */
+            .receipt-wrapper .text-rose-600 {
+              color: #000000 !important;
+              font-size: 8.5px !important;
+              line-height: 1.2 !important;
+            }
+            /* Blok Subtotal, Discount, TOTAL diberi spasi atas & bawah, isinya tetap rapat */
+            .receipt-wrapper .border-dashed:not(.border-b):not(.receipt-meta-line) {
+              margin-top: 5px !important;
+              margin-bottom: 5px !important;
+              padding-top: 4px !important;
+              padding-bottom: 4px !important;
+              border-top: 1px dashed #000000 !important;
+              border-bottom: 1px dashed #000000 !important;
+            }
+            .receipt-wrapper .border-dashed:not(.border-b):not(.receipt-meta-line) > div {
+              margin-top: 0 !important;
+              margin-bottom: 0 !important;
+              line-height: 1.25 !important;
+            }
+            /* Payment, Staff, Customer rapat tanpa spasi antar baris */
+            .receipt-wrapper p {
+              margin: 0 !important;
+              padding: 0 !important;
+              line-height: 1.2 !important;
+            }
+            /* Thank you for your purchase diberi spasi atas */
+            .receipt-wrapper p.italic,
+            .receipt-wrapper .italic {
+              margin-top: 14px !important;
             }
             @media print {
               header, footer, .no-print { display: none !important; }
@@ -1066,12 +1233,12 @@ export default function POSMahaManagement() {
             <div style="font-size:8px;color:#64748b;font-weight:700;">IG: ${shopDetails.ig}</div>
           </div>
 
-          <div style="text-align:center;margin-top:6px;font-size:7px;color:#3b82f6;font-weight:900;letter-spacing:0.2em;border-top:1px solid #e2e8f0;padding-top:4px;">
+          <div style="text-align:center;margin-top:6px;font-size:7px;color:#64748b;font-weight:900;letter-spacing:0.2em;border-top:1px solid #e2e8f0;padding-top:4px;">
             Store Receipt
           </div>
 
           ${isDuplicate ? `
-            <div style="text-align:center;margin-top:6px;font-size:10px;font-weight:900;color:#dc2626;">
+            <div style="text-align:center;margin-top:6px;font-size:10px;font-weight:900;color:#64748b;">
               DUPLICATE STRUK
             </div>
           ` : ""}
@@ -1097,10 +1264,10 @@ export default function POSMahaManagement() {
                       const qty = Math.max(1, Number(it?.qty || 1));
                       const lineTotal = (Number(it?.Price ?? it?.price ?? 0) || 0) * qty;
 
-                      const discNotes = getItemDiscountNotes(it);
+                      const discNotes = getItemDiscountNotes(it, itemsList, computedTotal);
                       const discLineHtml =
                         discNotes.length > 0
-                          ? `<div style="font-size:8px;color:#e11d48;padding-left:6px;margin-top:1px;line-height:1.15;">${discNotes.join(" · ")}</div>`
+                          ? `<div style="font-size:8px;color:#64748b;padding-left:6px;margin-top:1px;line-height:1.15;">${discNotes.join(" · ")}</div>`
                           : "";
 
                       return `
@@ -1125,7 +1292,7 @@ export default function POSMahaManagement() {
               <span>Subtotal</span>
               <span>${computedSubtotal.toLocaleString()}</span>
             </div>
-            <div style="display:flex;justify-content:space-between;color:#e11d48;">
+            <div style="display:flex;justify-content:space-between;color:#64748b;">
               <span>Discount</span>
               <span>${discountDisplay}</span>
             </div>
@@ -1470,7 +1637,7 @@ export default function POSMahaManagement() {
         const size = (it.selectedSize || it.size || "").toUpperCase();
         const qty = Math.max(1, Number(it?.qty || 1));
         const lineSubtotal = (Number(it?.Price ?? it?.price ?? 0) || 0) * qty;
-        const discNotes = getItemDiscountNotes(it);
+        const discNotes = getItemDiscountNotes(it, itemsList, computedTotal);
         const discLine =
           discNotes.length > 0 ? `\n  _${discNotes.join(" · ")}_` : "";
 
@@ -1541,7 +1708,7 @@ _Thank you for your patronage. Kind regards._
         const size = (it.selectedSize || it.size || "").toUpperCase();
         const qty = Math.max(1, Number(it?.qty || 1));
         const unitPrice = Number(it?.Price ?? it?.price ?? 0) || 0;
-        const discNotes = getItemDiscountNotes(it);
+        const discNotes = getItemDiscountNotes(it, itemsList, computedTotal);
         const discLine =
           discNotes.length > 0 ? `\n  (${discNotes.join(" · ")})` : "";
 
@@ -4533,7 +4700,7 @@ MAHA THE LABEL
                           </div>
 
                           {(() => {
-                            const discNotes = getItemDiscountNotes(it);
+                            const discNotes = getItemDiscountNotes(it, itemsList, computedTotal);
                             if (discNotes.length === 0) return null;
                             return (
                               <div className="text-[8px] text-rose-600 pl-2 mt-0.5 leading-tight">
