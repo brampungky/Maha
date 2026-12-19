@@ -1243,8 +1243,8 @@ export default function POSMahaManagement() {
             </div>
           ` : ""}
 
-          <div style="margin-top:10px;border-top:1px dashed #e5e7eb;border-bottom:1px dashed #e5e7eb;padding:6px 0;">
-            <div style="display:flex;justify-content:space-between;color:#6b7280;">
+          <div style="margin-top:8px;border-bottom:1px dashed #000000;padding-bottom:4px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;color:#000000;font-size:8px;letter-spacing:-0.2px;white-space:nowrap;">
               <span>${transaction.id}</span>
               <span>${transaction.date} ${transaction.time}</span>
             </div>
