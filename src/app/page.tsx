@@ -1739,38 +1739,48 @@ MAHA THE LABEL
   };
   
   const handleImportCSV = (e: any) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (!file) return;
 
-    // Penentuan cabang otomatis
+    // 1. Tentukan cabang terpilih secara otomatis (tanpa perlu kolom outlet di CSV)
     const userRole = currentUser?.role?.toLowerCase();
     let targetOutlet = "";
 
     if (userRole === 'staff' || userRole === 'admin') {
-      targetOutlet = currentUser?.outlet || selectedOutlet;
+      targetOutlet = (currentUser?.outlet || selectedOutlet || "").trim();
     } else {
-      targetOutlet = (selectedOutlet && selectedOutlet !== 'ALL') 
-        ? selectedOutlet 
-        : (currentUser?.outlet || outletsList[0] || 'Maha Lembongan');
+      if (selectedOutlet && selectedOutlet !== 'ALL') {
+        targetOutlet = selectedOutlet.trim();
+      } else {
+        targetOutlet = (currentUser?.outlet || outletsList[0] || "").trim();
+      }
+    }
+
+    if (!targetOutlet || targetOutlet === 'ALL') {
+      alert("Silakan pilih cabang terlebih dahulu sebelum melakukan Import CSV.");
+      if (e.target) e.target.value = "";
+      return;
     }
 
     const reader = new FileReader();
     reader.onload = async (event: any) => {
       try {
         const text = event.target.result;
-        const rows = text.split('\n');
+        const rows = text.split(/\r?\n/);
 
         if (rows.length <= 1) {
           alert("File CSV kosong atau format tidak sesuai.");
           return;
         }
 
-        const headers = rows[0].split(',').map((h: string) => h.trim().toLowerCase());
+        // Deteksi pemisah koma (,) atau titik koma (;)
+        const delimiter = rows[0].includes(';') ? ';' : ',';
+        const headers = rows[0].split(delimiter).map((h: string) => h.trim().toLowerCase());
 
-        const parsedData = rows.slice(1).map((row: string) => {
+        const rawParsedData = rows.slice(1).map((row: string) => {
           if (!row.trim()) return null;
-          const values = row.split(',');
-          
+          const values = row.split(delimiter);
+
           const obj: any = {};
           headers.forEach((header: string, i: number) => {
             obj[header] = values[i] ? values[i].trim() : "";
@@ -1782,53 +1792,109 @@ MAHA THE LABEL
           const part = obj.part || "";
           const color = obj.color || obj.warna || "";
           const size = obj.size || obj.ukuran || "";
-          
-          const generatedSku = obj.sku || `sku-${item}-${part}-${color}-${size}`.toLowerCase().replace(/[^a-z0-9]/g, '-');
+          const rawSku = (obj.sku || "").trim();
+
+          const generatedSku =
+            rawSku ||
+            `sku-${item}-${part}-${color}-${size}`
+              .toLowerCase()
+              .replace(/[^a-z0-9]/g, '-');
 
           return {
             sku: generatedSku,
+            hasExplicitSku: Boolean(rawSku),
             Item: item,
             Part: part,
             Color: color,
             Size: size,
             Category: obj.category || obj.kategori || "General",
-            Price: parseInt(obj.price || obj.harga || 0),
-            Total: parseInt(obj.total || obj.stock || obj.stok || 0),
-            outlet_name: obj.outlet_name || obj.outlet || obj.cabang || targetOutlet
+            Price: parseInt(obj.price || obj.harga || "0", 10) || 0,
+            Total: parseInt(obj.total || obj.stock || obj.stok || "0", 10) || 0,
+            // Otomatis pakai cabang yang sedang terpilih di aplikasi
+            outlet_name: targetOutlet
           };
-        }).filter(Boolean);
+        }).filter(Boolean) as any[];
 
-        if (parsedData.length === 0) {
+        if (rawParsedData.length === 0) {
           alert("Tidak ada data produk yang valid terbaca dari CSV.");
           return;
         }
 
-        // Ambil data produk terbaru dari database untuk pengecekan stok lama
-        const { data: existingProducts } = await supabase.from('products').select('*');
+        // 2. Gabungkan jika di dalam 1 file CSV ada SKU yang sama berulang
+        const groupedMap = new Map<string, any>();
+        for (const rowItem of rawParsedData) {
+          const uniqueKey = rowItem.sku.toLowerCase();
+          if (groupedMap.has(uniqueKey)) {
+            const existingRow = groupedMap.get(uniqueKey);
+            existingRow.Total += rowItem.Total;
+            if (rowItem.Price > 0) existingRow.Price = rowItem.Price;
+          } else {
+            groupedMap.set(uniqueKey, { ...rowItem });
+          }
+        }
+        const parsedData = Array.from(groupedMap.values());
 
-        // Loop setiap item CSV untuk menjumlahkan stok jika SKU sudah ada
+        // 3. Ambil data produk dari database
+        const { data: existingProducts, error: fetchBeforeErr } = await supabase
+          .from('products')
+          .select('*');
+
+        if (fetchBeforeErr) throw fetchBeforeErr;
+
+        let updatedCount = 0;
+        let insertedCount = 0;
+
         for (const newItem of parsedData) {
-          const found = existingProducts?.find(p => (p.sku || "").trim().toLowerCase() === newItem.sku.toLowerCase());
+          // Cari produk yang SKU-nya sama DI CABANG TERPILIH (targetOutlet)
+          const found = existingProducts?.find((p) => {
+            const dbOutlet = (p.outlet_name || "").trim().toLowerCase();
+            if (dbOutlet !== targetOutlet.toLowerCase()) return false;
+
+            const dbSku = (p.sku || "").trim().toLowerCase();
+            const csvSku = newItem.sku.toLowerCase();
+
+            if (dbSku && csvSku && dbSku === csvSku) return true;
+
+            if (!newItem.hasExplicitSku) {
+              return (
+                (p.Item || "").trim().toLowerCase() === newItem.Item.toLowerCase() &&
+                (p.Part || "").trim().toLowerCase() === newItem.Part.toLowerCase() &&
+                (p.Color || "").trim().toLowerCase() === newItem.Color.toLowerCase() &&
+                (p.Size || "").trim().toLowerCase() === newItem.Size.toLowerCase()
+              );
+            }
+
+            return false;
+          });
+
+          const { hasExplicitSku, ...payload } = newItem;
 
           if (found) {
-            // JIKA SKU SUDAH ADA: Jumlahkan stok lama dengan stok baru dari CSV!
-            const mergedStock = parseInt(found.Total || 0) + parseInt(newItem.Total || 0);
-            await supabase
+            // SKU sudah ada di cabang terpilih -> tambahkan stoknya
+            const mergedStock = (parseInt(found.Total || "0", 10) || 0) + payload.Total;
+            const { error: updateErr } = await supabase
               .from('products')
-              .update({ 
+              .update({
                 Total: mergedStock,
-                Price: newItem.Price > 0 ? newItem.Price : found.Price,
-                Item: newItem.Item,
-                Part: newItem.Part,
-                Color: newItem.Color,
-                Size: newItem.Size,
-                Category: newItem.Category,
-                outlet_name: newItem.outlet_name
+                Price: payload.Price > 0 ? payload.Price : found.Price,
+                Item: payload.Item,
+                Part: payload.Part,
+                Color: payload.Color,
+                Size: payload.Size,
+                Category: payload.Category
               })
               .eq('id', found.id);
+
+            if (updateErr) throw new Error(`Gagal update ${payload.sku}: ${updateErr.message}`);
+            updatedCount++;
           } else {
-            // JIKA BELUM ADA: Insert produk baru
-            await supabase.from('products').insert([newItem]);
+            // SKU belum ada di cabang terpilih -> buat baru di cabang terpilih
+            const { error: insertErr } = await supabase
+              .from('products')
+              .insert([payload]);
+
+            if (insertErr) throw new Error(`Gagal tambah baru ${payload.sku}: ${insertErr.message}`);
+            insertedCount++;
           }
         }
 
@@ -1837,16 +1903,22 @@ MAHA THE LABEL
           setProducts(latestData);
         }
 
-        alert(`Berhasil mengimpor & menambahkan stok ${parsedData.length} barang ke cabang ${targetOutlet}!`);
-
+        alert(
+          `Import ke cabang "${targetOutlet}" berhasil!\n` +
+          `• Stok ditambah: ${updatedCount} item\n` +
+          `• Item baru masuk: ${insertedCount} item`
+        );
       } catch (err: any) {
         console.error("Import Error:", err);
-        alert("Terjadi kesalahan saat memproses CSV: " + err.message);
+        alert("Gagal Import CSV:\n" + err.message);
+      } finally {
+        if (e.target) e.target.value = "";
       }
     };
 
     reader.readAsText(file);
   };
+
 
   // Fungsi untuk menghasilkan format m/d/yyyy yang seragam di semua perangkat
   const getFormattedDate = (dateObj = new Date()) => {
@@ -1876,17 +1948,46 @@ MAHA THE LABEL
       }
     }
 
-    if (!activeOutlet) {
+    if (!activeOutlet || activeOutlet === 'ALL') {
       activeOutlet = "Maha Lembongan";
     }
 
+    const normalizedActiveOutlet = activeOutlet.trim().toLowerCase();
+
+    // Helper pencari produk khusus di CABANG AKTIF (activeOutlet)
+    const findProductInActiveOutlet = (sourceList: any[], item: any) => {
+      const targetItem = (item.Item || item.name || "").trim().toLowerCase();
+      const targetPart = (item.Part || item.part || "").trim().toLowerCase();
+      const targetColor = (item.Color || item.color || "").trim().toLowerCase();
+      const targetSize = (item.selectedSize || item.Size || item.size || "").trim().toUpperCase();
+      const targetSku = (item.sku || item.SKU || item.kode_sku || "").trim().toLowerCase();
+
+      return sourceList.find((p: any) => {
+        // WAJIB cocok dengan cabang yang sedang transaksi!
+        const dbOutlet = (p.outlet_name || "").trim().toLowerCase();
+        if (dbOutlet !== normalizedActiveOutlet) return false;
+
+        // Prioritas 1: Jika item di cart punya ID database dan cabangnya cocok
+        if (item.id && p.id === item.id) return true;
+
+        // Prioritas 2: Cocokkan detail produk + size di cabang aktif
+        const sameDetail =
+          (p.Item || "").trim().toLowerCase() === targetItem &&
+          (p.Part || "").trim().toLowerCase() === targetPart &&
+          (p.Color || "").trim().toLowerCase() === targetColor &&
+          (p.Size || "").trim().toUpperCase() === targetSize;
+
+        if (sameDetail) return true;
+
+        // Prioritas 3: Cocokkan SKU di cabang aktif
+        if (targetSku && (p.sku || "").trim().toLowerCase() === targetSku) return true;
+
+        return false;
+      });
+    };
+
     const itemsWithSku = cart.map((item: any) => {
-      const matchedProduct = products.find((p: any) =>
-        (p.Item || "").trim() === (item.Item || item.name || "").trim() &&
-        (p.Part || "").trim() === (item.Part || item.part || "").trim() &&
-        (p.Color || "").trim() === (item.Color || item.color || "").trim() &&
-        (p.Size || "").trim().toUpperCase() === (item.selectedSize || item.Size || "").trim().toUpperCase()
-      );
+      const matchedProduct = findProductInActiveOutlet(products, item);
 
       const resolvedSku = String(
         item?.sku ||
@@ -1929,22 +2030,22 @@ MAHA THE LABEL
     let updatedProductsList = [...products];
 
     for (const item of cart) {
-      const matchedProduct = products.find(p => 
-        (p.Item || "").trim() === (item.Item || item.name || "").trim() &&
-        (p.Part || "").trim() === (item.Part || item.part || "").trim() &&
-        (p.Color || "").trim() === (item.Color || "").trim() &&
-        (p.Size || "").trim().toUpperCase() === (item.selectedSize || item.Size || "").trim().toUpperCase()
-      );
+      // Cari dari updatedProductsList agar jika ada item yang sama dalam 1 keranjang, stok terpotong berurutan
+      const matchedProduct = findProductInActiveOutlet(updatedProductsList, item);
 
       if (matchedProduct) {
-        const currentStock = parseInt(matchedProduct.Total || 0);
-        const updatedStock = Math.max(0, currentStock - item.qty);
+        const currentStock = parseInt(matchedProduct.Total || 0, 10) || 0;
+        const updatedStock = Math.max(0, currentStock - (Number(item.qty) || 1));
 
-        // Update ke database Supabase
-        await supabase
+        // Update ke database Supabase (aman karena id milik baris cabang aktif)
+        const { error: stockErr } = await supabase
           .from('products')
           .update({ Total: updatedStock })
           .eq('id', matchedProduct.id);
+
+        if (stockErr) {
+          console.error(`Gagal potong stok ${matchedProduct.sku}:`, stockErr.message);
+        }
 
         // Update juga nilai di dalam array lokal
         updatedProductsList = updatedProductsList.map(p => 
