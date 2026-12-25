@@ -3247,6 +3247,8 @@ MAHA THE LABEL
                           0,
                           unitPrice - Math.round((unitPrice * Math.min(100, discVal)) / 100)
                         );
+                      } else if (activePromo.discount_type === "sale") {
+                        promoFinalPrice = Math.max(0, Math.round(discVal));
                       } else {
                         promoFinalPrice = Math.max(0, unitPrice - Math.min(unitPrice, Math.round(discVal)));
                       }
@@ -3277,7 +3279,9 @@ MAHA THE LABEL
                               SALE{" "}
                               {activePromo.discount_type === "percent"
                                 ? `-${activePromo.discount_value}%`
-                                : `-Rp ${Number(activePromo.discount_value).toLocaleString()}`}
+                                : activePromo.discount_type === "sale"
+                                  ? `Rp ${Number(activePromo.discount_value).toLocaleString("id-ID")}`
+                                  : `-Rp ${Number(activePromo.discount_value).toLocaleString("id-ID")}`}
                             </span>
                             <span className="text-[10px] text-amber-300 font-semibold truncate">
                               {activePromo.name}
@@ -4279,6 +4283,15 @@ MAHA THE LABEL
                     </div>
                   </div>
                 )}
+
+                <div className="pt-2 flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider bg-emerald-600 hover:bg-emerald-500 text-white transition"
+                  >
+                    Simpan Program Sale
+                  </button>
+                </div>
               </form>
 
               {/* Daftar Program Sale */}
@@ -4728,7 +4741,7 @@ MAHA THE LABEL
         </main>
       </div>
 
-      //Struk Asli
+      {/* Struk Asli */}
       {showReceipt && lastTransaction && (() => {
         const itemsList = Array.isArray(lastTransaction.items) ? lastTransaction.items : [];
 
